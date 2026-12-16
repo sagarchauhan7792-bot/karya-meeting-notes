@@ -64,7 +64,7 @@ function autoExtract(m,source,people){
       notes.push(quote)
       continue
     }
-    const recipient=/^[\p{L}\p{M}]+\s+(?:ko|को)\s/iu.test(text)&&/bhej|send|भेज|share/i.test(text)
+    const recipient=/^[\p{L}\p{M}]+(?:\s+(?:ji|जी))?\s+(?:ko|को)\s/iu.test(text)&&/bhej|send|भेज|share/i.test(text)
     const title=text.replace(/^(?:please |i will |i'll |i’ll |can you |could you )/i,'').replace(/[.।?]+$/,'').trim()
     if(!title)continue
     tasks.push({title,owner:recipient?'':owner,date:meetingDue(text,m.date),quote,source:m.id,project:m.title,status:'To do',priority:/urgent|asap|तुरंत|जरूरी/i.test(text)?'High':'Normal'})
@@ -88,13 +88,13 @@ function canonicalOwner(t){
   if(t.pc)return t.owner||'';const named=(t.quote||'').replace(/^\[[\d:]+\]\s*/,'').match(/^([\p{L}\p{M} ]{2,32}):\s*(?:I will|I'll|I’ll|मैं |main )/iu)
   if(named&&!/^(?:task|action|todo|speaker|काम)$/i.test(named[1]))return named[1].trim()
   const body=(t.quote||'').replace(/^\[[\d:]+\]\s*/,'').replace(/^Speaker \d+:\s*/i,'')
-  if(/^[\p{L}\p{M}]+\s+(?:ko|को)\s/iu.test(body)&&/bhej|send|भेज|share/i.test(body))return ''
+  if(/^[\p{L}\p{M}]+(?:\s+(?:ji|जी))?\s+(?:ko|को)\s/iu.test(body)&&/bhej|send|भेज|share/i.test(body))return ''
   let name=(inferOwner({quote:body},knownPeople())||t.owner||'').trim()
   if(!name||/^(please|report|task|send|tomorrow|today|me|my|this|that|we|you|i|speaker.*|हम|मैं|मुझे|कल|आज|आप|इसको|कृपया|रिपोर्ट|काम)$/i.test(name))return ''
   const norm=normalizeTask(name)
   const clean=normalizeTask(body)
   if(!clean.startsWith(norm+' ')&&!clean.includes('assigned to '+norm)&&!clean.includes('assign to '+norm))return ''
-  if(clean.startsWith(norm+' ')&&/^(?:ko|को) (?:भेज|send|share|bhej)/i.test(clean.slice(norm.length+1)))return ''
+  if(clean.startsWith(norm+' ')&&/^(?:(?:ji|जी) )?(?:ko|को) (?:भेज|send|share|bhej)/i.test(clean.slice(norm.length+1)))return ''
   for(const pair of (storage.teamList||'').split(/[,\n]/)){
     const options=pair.split('=').map(x=>x.trim()).filter(Boolean)
     if(options.some(x=>normalizeTask(x)===norm))return options[0]
@@ -194,24 +194,48 @@ function retryJob(id){
   patchMeeting(id,{job:m.job==='failed'?'audio':'text',error:''})
   closePop();redraw();void drain()
 }
+// One tab drains the shared queue. Web Locks when available, otherwise an expiring localStorage lease.
+const drainTab=crypto.randomUUID()
+function drainLease(){try{return JSON.parse(storage.karyaDrain||'null')}catch{return null}}
+function drainElsewhere(){
+  const lease=drainLease()
+  return !!lease&&lease.tab!==drainTab&&lease.until>Date.now()
+}
+async function drainLock(fn){
+  if(navigator.locks?.request)return navigator.locks.request('karya-drain',{ifAvailable:true},lock=>lock?fn():false)
+  if(drainElsewhere())return false
+  const renew=()=>{storage.karyaDrain=JSON.stringify({tab:drainTab,until:Date.now()+30000})}
+  renew()
+  if(drainLease()?.tab!==drainTab)return false
+  const timer=setInterval(renew,10000)
+  try{return await fn()}
+  finally{clearInterval(timer);if(drainLease()?.tab===drainTab)storage.removeItem('karyaDrain')}
+}
 async function drain(){
   if(running||demo)return
+  if(!db.meetings.some(x=>x.job==='audio'||x.job==='text')){if(storage.relayRole&&storage.syncEnabled==='yes'&&!syncing)void syncNow();return}
   running=true
-  try{
+  let held=false
+  try{held=await drainLock(drainQueue)}
+  finally{running=false;if(held){redraw();if(storage.relayRole&&storage.syncEnabled==='yes'&&!syncing)void syncNow()}}
+}
+async function drainQueue(){
     for(;;){
       let m=db.meetings.slice().reverse().find(x=>x.job==='audio'&&navigator.onLine!==false||x.job==='text')
       if(!m)break
       const id=m.id
       try{
         if(m.job==='audio'){
-          if(navigator.onLine===false)return
+          if(navigator.onLine===false)return true
           patchMeeting(id,{job:'sending'})
           redraw()
           const file=await mediaStore(id)
           if(!file?.size)throw Error('Recording unavailable in this browser.')
           const transcript=await transcribeFile(file,m.language||'hi')
-          if(meet(id)?.job!=='sending')continue
-          patchMeeting(id,{job:'text',text:[transcript,m.text].filter(Boolean).join('\n\n')})
+          // Save the paid transcript before any state check so it is never lost or billed twice.
+          const now=meet(id)
+          if(!now)continue
+          patchMeeting(id,{job:'text',error:'',text:[transcript,now.text].filter(Boolean).join('\n\n')})
           m=meet(id)
         }
         if(!m.text?.trim())throw Error('No transcript found.')
@@ -246,7 +270,7 @@ async function drain(){
       }
       redraw()
     }
-  }finally{running=false;redraw();if(storage.relayRole&&storage.syncEnabled==='yes'&&!syncing)void syncNow()}
+    return true
 }
 window.addEventListener('online',()=>void drain())
 function queuePanel(){
@@ -256,7 +280,7 @@ function queuePanel(){
 function captureSettings(){
   if(demo)return exitDemo()
   modal('Recording settings','<p>When automatic transcription is on, new recordings and audio imports go through your private site to ElevenLabs. Credits apply. Only record and share with permission. </p>'+btn('Phone & PC','relayView()','btn')+btn('Codex CLI · '+(pcEnabled()?'On':'Setup'),'pcMenu()','btn')+sel('mode','New audio',['Hindi / Hinglish','Detect language','Save audio only'],storage.captureMode||'Hindi / Hinglish')+field('names','Team aliases (optional)',storage.teamList||'')+'<small>Akshit=अक्षित, HR=एचआर</small>'+wrap(btn('Save','applyCapture()','primary')))
-  window.applyCapture=()=>{storage.captureMode=val('mode');storage.teamList=val('names');closePop();render()}
+  window.applyCapture=()=>{const names=val('names');if(names.length>4000)return notify('Keep team aliases under 4,000 characters.');storage.captureMode=val('mode');if(names!==(storage.teamList||'')){storage.teamList=names;storage.teamListAt=String(Date.now())}closePop();render()}
 }
 function exitDemo(){location.assign('/')}
 function captureMode(){return storage.captureMode==='Save audio only'?'':storage.captureMode==='Detect language'?'auto':'hi'}
@@ -318,10 +342,16 @@ async function batchFiles(files,date){
       n++
     }catch(e){errors.push(f.name+' · '+e.message)}
   }finally{importingFiles=false;redraw()}
-  if(errors.length&&!p.open)modal('Import summary','<p>'+n+' saved</p><pre>'+esc(errors.join('\n'))+'</pre>'+btn('Done','closePop()','primary'))
+  if(errors.length)modal('Import summary','<p>'+n+' saved</p><pre>'+esc(errors.join('\n'))+'</pre>'+btn('Done','closePop()','primary'))
   else notify(n+' saved')
 }
 function recoverWork(){
+  if(demo||running)return
+  if(navigator.locks?.query)return void navigator.locks.query().then(s=>{if(!running&&!s.held.some(l=>l.name==='karya-drain'))recoverNow()},recoverNow)
+  if(drainElsewhere())return void setTimeout(recoverWork,drainLease().until-Date.now()+100)
+  recoverNow()
+}
+function recoverNow(){
   if(demo||running)return
   for(const m of db.meetings){
     // The previous worker rejected the redirect mode before dispatching any audio.
@@ -365,10 +395,10 @@ async function enrichReport(m,report){
         if(!quote||typeof row.title!=='string'||!row.title.trim()||row.title.length>170||/\?|\b(done|completed|already|might|maybe|cancelled|do not|sent|if|won't|don't|discussed)\b|नहीं|हो गया|कर दिया|भेज दिया|शायद|मत /i.test(quote))continue
         const source=normalizeTask(quote)
         const found=report.tasks.find(t=>normalizeTask(t.quote).includes(source)||source.includes(normalizeTask(t.quote)))
-        const steps=Array.isArray(row.steps)?row.steps.filter(x=>typeof x==='string').slice(0,3).map(x=>({title:x.slice(0,120),done:false})):[]
-        if(found){found.checks=steps;continue}
+        if(found){found.checks=KaryaAccept.cleanSteps(row.steps).map(title=>({title,done:false}));continue}
         if(!row.title.split(/\s+/).some(w=>w.length>3&&source.includes(normalizeTask(w))))continue
-        report.tasks.push({quote,title:row.title.trim(),owner:'',date:meetingDue(quote,m.date),source:m.id,project:m.title,status:'To do',priority:'Normal',checks:steps,suggested:true})
+        // Browser AI owners are never trusted: suggestions stay in review.
+        report.tasks.push(...KaryaAccept.acceptTasks({rows:[{quote,title:row.title,owner:'',date:meetingDue(quote,m.date),steps:row.steps}],text:m.text,extra:{source:m.id,project:m.title,status:'To do',priority:'Normal',suggested:true}}).tasks)
       }
     }
     return true

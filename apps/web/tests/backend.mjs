@@ -40,6 +40,15 @@ test('isolated sync storage, invalid records rejected, conflicting versions pres
  assert.equal((await call('/api/sync','{"records":{"invalid":{}}}',{},config)).status,400)
  assert.equal((await call('/api/sync','{"records":{},"version":"old"}',{},config)).status,409)
 })
+test('sync size limit counts bytes and returns 413; relay accepts pending or failed',async()=>{
+ const config={BUCKET:{async get(){return null},async put(){throw Object.assign(Error('Workspace too large'),{code:'too_large'})}}}
+ const big=await call('/api/sync','{"records":{},"x":"'+'क'.repeat(1300000)+'"}',{},config)
+ assert.equal(big.status,413);assert.deepEqual(await big.json(),{error:'Workspace too large'})
+ assert.equal((await call('/api/sync','{}',{'content-length':'3800001'},config)).status,413)
+ const row=relay=>JSON.stringify({records:{'00000000-0000-4000-8000-000000000000':{group:'meetings',data:{id:'00000000-0000-4000-8000-000000000000',title:'M',text:'t',relay}}}})
+ assert.equal((await call('/api/sync',row('failed'),{},config)).status,413)
+ assert.equal((await call('/api/sync',row('bogus'),{},config)).status,400)
+})
 test('speech uses a supported redirect mode and never follows redirects with the key',async t=>{
  let mode
  t.mock.method(globalThis,'fetch',async(url,options)=>{mode=options.redirect;return new Response(null,{status:307})})
@@ -47,4 +56,15 @@ test('speech uses a supported redirect mode and never follows redirects with the
  assert.equal(mode,'manual')
  assert.equal(r.status,502)
  assert.equal((await r.json()).code,'redirect')
+})
+test('roster settings record is validated',async()=>{
+ let saved=null
+ const config={BUCKET:{async get(){return null},async put(k,b){saved=JSON.parse(b);return {etag:'v'}}}}
+ const send=roster=>call('/api/sync',JSON.stringify({records:{roster}}),{},config)
+ assert.equal((await send({group:'settings',data:{id:'roster',teamList:'Akshit=अक्षित',updated:5}})).status,200)
+ assert.equal(saved.roster.data.teamList,'Akshit=अक्षित')
+ for(const bad of [{group:'settings',data:{id:'roster',teamList:'x'.repeat(4001)}},{group:'settings',data:{id:'roster',teamList:7}},{group:'settings',data:{id:'other',teamList:''}},{group:'settings',data:{id:'roster',teamList:'',updated:-1}},{group:'settings',data:{id:'roster',teamList:'',text:'extra'}},{group:'tasks',data:{id:'roster',teamList:''}}])
+  assert.equal((await send(bad)).status,400,JSON.stringify(bad).slice(0,80))
+ const elsewhere=await call('/api/sync',JSON.stringify({records:{'00000000-0000-4000-8000-000000000000':{group:'settings',data:{id:'roster',teamList:''}}}}),{},config)
+ assert.equal(elsewhere.status,400)
 })

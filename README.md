@@ -4,7 +4,7 @@ Single-owner project. Open this directory as the Orca workspace.
 
 ## Start on Windows
 
-Use Node.js 24 LTS. Run Start-Karya.cmd to open http://127.0.0.1:4173/ or run npm start here. Stop with Ctrl+C. Try a synthetic transcript from Meetings → Paste transcript. The preview stores browser data separately from the live site. Test with fictional data first.
+Use Node.js 24 LTS. Run Start-Karya.cmd (it opens the browser at the address the server prints, http://127.0.0.1:4173/ unless PORT is set in .env) or run npm start here. If the port is busy, close the other Karya window or set PORT. Stop with Ctrl+C. Try a synthetic transcript from Meetings → Paste transcript. The preview stores browser data separately from the live site. Test with fictional data first.
 
 For the test suite run npm ci followed by npm test. To build the embedded web assets run npm run build:web. Android build instructions are in docs/ANDROID.md.
 
@@ -40,7 +40,7 @@ Use the root launchers for this project. The separate launcher inside tools/code
 ## Choose a runtime
 
 - The original private Karya site (its URL is omitted here) uses the Sites worker, signed-in identity and object storage. It defaults to browser processing when a local launcher is unreachable for a non-relayed meeting.
-- Local preview uses loopback and a single local workspace. No login is provided locally. Keep it private. Browser analysis works without a model. ElevenLabs requires a server environment secret. Never paste keys into source or chat.
+- Local preview uses loopback and a single local workspace. No login is provided locally, so any program on this computer can reach it. Keep it private. Browser analysis works without a model. ElevenLabs requires a server environment secret. Never paste keys into source or chat.
 - Private cloud mode uses a dedicated Linux VM and a server-side Codex login. See docs/CLOUD.md before deployment. The VM, account login and billing have not been configured. The current APK points at the original site. For the independent cloud service use its mobile web URL.
 - Google Drive reads use the original Sites connector. The standalone preview and VM cannot inherit that connector. Import a transcript instead.
 
@@ -56,4 +56,4 @@ node tools/restore-android-assets.mjs /path/to/extracted/meeting-notes
 
 The script verifies every dependency against the original SHA-256 checksum. Run npm ci and npm test before deployment. The standalone web and Node services do not require the Android binaries.
 
-Personal site URLs and the original Sites hosting configuration are excluded from this repository. The placeholder https://karya.example.invalid in the Android Java source, legacy PC bridge and tests must be replaced with a properly configured, authorized Sites origin when building an original-site APK. The test origin can remain a placeholder. Repackage the legacy bridge ZIP if changing its origin. Independent cloud Android authentication and pairing are pending. Do not embed gateway credentials or use a placeholder as an actual API endpoint.
+Personal site URLs and the original Sites hosting configuration are excluded from this repository. The Android source keeps the placeholder https://karya.example.invalid; apps/android/build.sh substitutes KARYA_ORIGIN at build time and refuses to build with the placeholder (see docs/ANDROID.md). The legacy PC bridge must still be edited by hand. The test origin can remain a placeholder. Repackage the legacy bridge ZIP if changing its origin. Independent cloud Android authentication and pairing are pending. Do not embed gateway credentials or use a placeholder as an actual API endpoint.

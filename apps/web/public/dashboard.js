@@ -8,7 +8,7 @@ function workspace(){
   activeTasks.forEach(t=>totals.set(t.owner||'Unassigned',(totals.get(t.owner||'Unassigned')||0)+1))
   const owners=[...totals].sort((a,b)=>b[1]-a[1]).slice(0,6)
   const view=(name,action)=>btn(name,action,'accent')
-  const work=owners.map(([name,n])=>btn('<b>'+esc(name.slice(0,2).toUpperCase())+'</b><span>'+esc(name)+'</span><strong>'+n+'</strong>', 'viewOwner('+activeTasks.findIndex(t=>(t.owner||'Unassigned')===name)+')','owner')).join('')
+  const work=owners.map(([name,n])=>btn('<b>'+esc(name.slice(0,2).toUpperCase())+'</b><span>'+esc(name)+'</span><strong>'+n+'</strong>', 'viewOwner('+esc(JSON.stringify(name))+')','owner')).join('')
   const now=new Date()
   return (demo?'<div class="demoLine">15 sample meetings · Changes reset on reload'+btn('Exit demo','exitDemo()','accent')+'</div>':'')+
   '<div class="row titleRow"><div><small>'+now.toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'long'})+'</small><h1>Good '+(now.getHours()<12?'morning':now.getHours()<17?'afternoon':'evening')+', Sagar</h1></div>'+btn('New task','edit()','btn','plus')+'</div>'+

@@ -59,12 +59,12 @@ function autoExtract(m,source,people){
     const command=/^(?:send|create|make|book|draft|finish|arrange|assign|submit|plan|update|prepare|share|call|schedule|complete|confirm|review|approve|finalize|follow up|publish|check|upload|deliver|design|edit|remind|please)\b/i
     const commitment=/\b(?:will|i'll|i’ll|need to|must|please|can you|could you|karna|krna|krdo|kar lena|kr lena|karwa lena|rakhna|lagana|de dena|karni|karne hai|karo|kar do|karenge|karega|karegi|karunga|karungi|kar dena|bhejo|bhej dena|bhejna|bana do|banao|dena|dunga|dungi|karwa do|chahiye)\b|लगा देना|रखना|बता देना|करानी|कराना|भिजवा|कर लीजिए|कर दीजिए|कर दीजिये|कर देना|कर लेना|भेज दीजिए|भेज कर|भेजेंगे|भेजेगा|भेज दूँगा|बना दें|बना देना|बनाएं|बनाएँ|करना|करनी|करने हैं|कर दो|कर दें|करें|करो|करेंगे|करूंगा|करूँगा|करूंगी|करूँगी|भेजना|भेजो|भेज दें|भेज दो|बनाना|बनानी|बना दो|देना|चाहिए|करवा|सौंप/i
     const explicit=/^(task|action|action item|todo|काम)$/i.test(speaker)
-    const action=command.test(text)||explicit||commitment.test(text)||owner&&/\b(send|share|prepare|create|finalize|review|schedule|submit|complete|call|deliver)\b/i.test(text)
+    const action=command.test(text)||owner&&command.test(text.slice(owner.length).replace(/^[, ]+/,''))||explicit||commitment.test(text)||owner&&/\b(send|share|prepare|create|finalize|review|schedule|submit|complete|call|deliver)\b/i.test(text)
     if(!action||/^(?:it|there|this|that|the meeting|weather|we think it) will\b/i.test(text)){
       notes.push(quote)
       continue
     }
-    const recipient=/^[\p{L}\p{M}]+\s+(?:ko|को)\s/iu.test(text)&&/bhej|send|भेज|share/i.test(text)
+    const recipient=/^[\p{L}\p{M}]+(?:\s+(?:ji|जी))?\s+(?:ko|को)\s/iu.test(text)&&/bhej|send|भेज|share/i.test(text)
     const title=text.replace(/^(?:please |i will |i'll |i’ll |can you |could you )/i,'').replace(/[.।?]+$/,'').trim()
     if(!title)continue
     tasks.push({title,owner:recipient?'':owner,date:meetingDue(text,m.date),quote,source:m.id,project:m.title,status:'To do',priority:/urgent|asap|तुरंत|जरूरी/i.test(text)?'High':'Normal'})
@@ -85,8 +85,10 @@ function makeMinutes(m,report,added,duplicateCount){
   return lines.join('\n')
 }
 function canonicalOwner(t){
+  const named=(t.quote||'').replace(/^\[[\d:]+\]\s*/,'').match(/^([\p{L}\p{M} ]{2,32}):\s*(?:I will|I'll|I’ll|मैं |main )/iu)
+  if(named&&!/^(?:task|action|todo|speaker|काम)$/i.test(named[1]))return named[1].trim()
   const body=(t.quote||'').replace(/^\[[\d:]+\]\s*/,'').replace(/^Speaker \d+:\s*/i,'')
-  if(/^[\p{L}\p{M}]+\s+(?:ko|को)\s/iu.test(body)&&/bhej|send|भेज|share/i.test(body))return ''
+  if(/^[\p{L}\p{M}]+(?:\s+(?:ji|जी))?\s+(?:ko|को)\s/iu.test(body)&&/bhej|send|भेज|share/i.test(body))return ''
   let name=(inferOwner({quote:body},knownPeople())||t.owner||'').trim()
   if(!name||/^(please|report|task|send|tomorrow|today|me|my|this|that|we|you|i|speaker.*|हम|मैं|मुझे|कल|आज|आप|इसको|कृपया|रिपोर्ट|काम)$/i.test(name))return ''
   const norm=normalizeTask(name)
@@ -183,7 +185,7 @@ function recordingOptions(){
   $('engine').value=localStorage.transcription17||'hi'
 }
 function setSpeechMode(){
-  localStorage.teamList=val('roster')
+  if(val('roster')!==(localStorage.teamList||'')){localStorage.teamList=val('roster');localStorage.teamListAt=String(Date.now())}
   localStorage.transcription17=val('engine')
   closePop();render()
 }

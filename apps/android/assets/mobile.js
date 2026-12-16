@@ -111,7 +111,7 @@ function mobileScribe(file,panel){
     }
   }
 }
-mountScribe=mobileScribe
+const mountScribe=mobileScribe
 function meetImport(){
   modal('Google Meet','<p>Open the web app and choose Meetings → Google Meet. Select the transcript in Drive, save it, then open the meeting and choose Share transcript. Import the downloaded JSON here.</p>'+wrap(btn('Open web app','Device.openMeet()','primary')+btn('Import transcript','meeting()','btn')))
 }
@@ -160,7 +160,7 @@ async function runSpeech(file,cloud,stage){
           Device.offline(localStorage.speechLanguage||'')
         }
       })
-      if(!cloud&&status!==200)throw Error(({460:'Cannot decode audio. Try an MP3 or M4A copy.',461:'No clear speech detected. Check audio or change language.',462:'Offline model unavailable. Free memory and retry.',463:'Free storage and retry.'})[status]||'Local transcription failed.')
+      if(!cloud&&status!==200)throw Error(({460:'Cannot decode audio. Try an MP3 or M4A copy.',461:'No clear speech detected. Check audio or change language.',462:'Offline model unavailable. Free memory and retry.',463:'Free storage and retry.',464:'Offline transcription already running.',465:'Audio not ready. Import it again and retry.'})[status]||'Local transcription failed.')
       if(status!==200)throw Error(({401:'SESSION',403:'Karya access denied. Reconnect in Settings.',424:'ElevenLabs rejected access. Check the backend key and speech permissions.',402:'ElevenLabs credits needed.',413:'Use a recording under 95 MB.',429:'Speech service busy. Retry later.',415:'Unsupported audio format.'})[status]||'Transcription failed ('+status+'). Check connection and retry.')
       const data=await (await fetch('/result.json',{cache:'no-store'})).json()
       const text=speakerTranscript(data)

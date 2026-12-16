@@ -24,7 +24,7 @@ public class Reminder extends BroadcastReceiver {
 
     public void onReceive(Context context,Intent intent) {
         schedule(context);
-        if(Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction()))return;
+        if(intent.getAction()!=null)return; // boot, timezone change or app update: reschedule only
         SharedPreferences prefs=context.getSharedPreferences("agenda",Context.MODE_PRIVATE);
         if(!prefs.getBoolean("enabled",false))return;
         if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)return;

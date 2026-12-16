@@ -165,3 +165,26 @@ test('launcher unavailable recovers saved transcript without sending audio or du
  assert.equal(w.eval('db.meetings[0].engine'),'Rules · Codex offline')
  assert(w.eval('db.meetings[0].minutes'))
 })
+test('launcher HTTP errors give a clear reason instead of a ReferenceError',async t=>{
+ const w=app();t.after(()=>w.close())
+ w.sessionStorage.karyaPC='12345-'+key
+ let status
+ w.fetch=async url=>url.endsWith('/ready')?{status:204,ok:true}:{status,ok:false,json:async()=>({})}
+ for(const [code,message] of [[400,/rejected the request/],[401,/key rejected/],[403,/key rejected/],[404,/out of date/],[500,/Launcher error 500/],[418,/Launcher error 418/]]){
+  status=code
+  await assert.rejects(w.pcReport({id:'m',title:'T',text:'example',date:'2026-12-16'}),e=>message.test(e.message)&&e.name!=='ReferenceError')
+ }
+})
+test('Codex recipient is not the owner, steps are capped at six and trimmed, unowned tasks go to review',async t=>{
+ const w=app();t.after(()=>w.close())
+ const lines=['Rohit ko invoice bhej dena','[00:12] Sagar: Neha ji को report भेज देना','Neha, deck share kar dena']
+ w.sessionStorage.karyaPC='12345-'+key
+ w.fetch=async url=>url.endsWith('/ready')?{status:204,ok:true}:{status:200,ok:true,json:async()=>({summary:[],decisions:[],tasks:[
+  {quote:lines[0],owner:'Rohit',title:'Send invoice',steps:[' one ','2','3','4','5','6','7','x'.repeat(200)]},
+  {quote:lines[1],owner:'Neha',title:'Send report'},
+  {quote:lines[2],owner:'Neha',title:'Share deck'}]})}
+ const report=await w.pcReport({id:'m',title:'T',text:lines.join('\n'),date:'2026-12-16'})
+ assert.deepEqual([...report.tasks].map(x=>x.owner),['','','Neha'])
+ assert.deepEqual([...report.tasks].map(x=>x.review),[true,true,false])
+ assert.deepEqual([...report.tasks[0].checks].map(c=>c.title),['one','2','3','4','5','6'])
+})

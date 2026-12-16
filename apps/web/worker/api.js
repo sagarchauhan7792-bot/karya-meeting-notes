@@ -1,5 +1,7 @@
 const id='connector_5f3c8c41a1e54ad7a76272c89e2554fa'
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'private, no-store'}})
+// Bytes. Below the 4,000,000 byte store limit (services/queue.mjs) so server-added Codex output still fits.
+const LIMIT=3800000,tooLarge=()=>json({error:'Workspace too large'},413)
 async function googleRead(path,body,bindings){
   if(!bindings)return json({message:'Drive access unavailable. Check your ChatGPT connection.'},503)
   const name=path==='/api/search'?'search':'get_document_text'
@@ -81,9 +83,10 @@ export default {
     }
     if(request.method!=='POST'||request.headers.get('origin')!==url.origin||!request.headers.get('content-type')?.startsWith('application/json'))return json({},403)
     try{
-      if(Number(request.headers.get('content-length'))>4000000)return json({},413)
-      const raw=await request.text()
-      if(raw.length>4000000)return json({message:'Sync size limit reached.'},413)
+      if(Number(request.headers.get('content-length'))>LIMIT)return tooLarge()
+      const buf=await request.arrayBuffer()
+      if(buf.byteLength>LIMIT)return tooLarge()
+      const raw=new TextDecoder().decode(buf)
       const body=JSON.parse(raw)
       if(path==='/api/search'||path==='/api/document')return await googleRead(path,body,ctx.props?.CONNECTORS)
       if(path!=='/api/sync')return json({},404)
@@ -95,7 +98,12 @@ export default {
       if(!body.records||typeof body.records!=='object'||Array.isArray(body.records))return json({},400)
       for(const [key,row] of Object.entries(body.records)){
         const d=row?.data
-        if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(key)||!d||d.id!==key||typeof d.title!=='string'||d.job||d.media||d.private||d.sample)return json({},400)
+        // One settings record: the team roster (see public/sync.js).
+        if(key==='roster'||row?.group==='settings'){
+          if(key!=='roster'||row?.group!=='settings'||!d||typeof d!=='object'||d.id!=='roster'||typeof d.teamList!=='string'||d.teamList.length>4000||d.updated!==undefined&&!(Number.isSafeInteger(d.updated)&&d.updated>=0)||Object.keys(d).some(k=>!['id','teamList','updated'].includes(k)))return json({},400)
+          continue
+        }
+        if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(key)||!d||d.id!==key||typeof d.title!=='string'||d.job||d.media||d.private||d.sample||d.relay&&!['pending','failed'].includes(d.relay))return json({},400)
         if(row.group==='meetings'){if(typeof d.text!=='string'||d.dur&&!/^[0-9: ]+(min)?$/.test(d.dur))return json({},400)}
         else if(row.group!=='tasks'||!['To do','In progress','Blocked','Approval','Done'].includes(d.status)||!['Normal','High','Low'].includes(d.priority))return json({},400)
         if(d.date&&!/^\d{4}-\d\d-\d\d$/.test(d.date))return json({},400)
@@ -104,6 +112,6 @@ export default {
       const onlyIf=body.version?{etagMatches:body.version}:{etagDoesNotMatch:'*'}
       const saved=await env.BUCKET.put(key,JSON.stringify(body.records),{onlyIf})
       return saved?json({version:saved.etag}):json({message:'Retrying concurrent changes.'},409)
-    }catch{return json({message:'Connection unavailable. Retry or use local import.'},503)}
+    }catch(e){return e?.code==='too_large'?tooLarge():json({message:'Connection unavailable. Retry or use local import.'},503)}
   }
 }
