@@ -1,5 +1,38 @@
 const transferGroups = ['meetings','tasks','ideas']
 const transferId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
+const ROSTER_LIMIT = 4000
+const relayCodes = {too_long:'Transcript too long',invalid_source:'No task matched the transcript',too_large:'Workspace too large',timeout:'Codex timed out',login:'Codex sign-in needed',limit:'Codex usage limit',network:'Network error',storage:'Server storage error',format:'Unreadable Codex output',unknown:'Unknown error'}
+// Coerce field types so a malformed local, synced or imported record cannot break rendering.
+function cleanRecord(group, item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null
+  // The one settings record: the team roster, synced last-writer-wins (see sync.js).
+  if (group === 'settings') return item.id === 'roster' && typeof item.teamList === 'string' && item.teamList.length <= ROSTER_LIMIT && (item.updated === undefined || Number.isSafeInteger(item.updated) && item.updated >= 0) ? {id:'roster', teamList:item.teamList, updated:item.updated || 0} : null
+  const x = {...item}, isDay = d => typeof d === 'string' && /^\d{4}-\d\d-\d\d$/.test(d)
+  for (const k of ['title','text','owner','project','quote','notes','minutes','engine','error']) if (x[k] != null && typeof x[k] !== 'string') x[k] = String(x[k])
+  for (const k of ['date','finished']) if (x[k] !== undefined && x[k] !== '' && !isDay(x[k])) x[k] = ''
+  if (x.source != null && typeof x.source !== 'string') delete x.source
+  if (x.history !== undefined) x.history = Array.isArray(x.history) ? x.history.filter(s => typeof s === 'string') : []
+  if (x.related !== undefined) x.related = Array.isArray(x.related) ? x.related.filter(id => typeof id === 'string' && transferId.test(id)) : []
+  if (group === 'tasks') {
+    if (!['Normal','High','Low'].includes(x.priority)) x.priority = 'Normal'
+    if (!states.includes(x.status)) x.status = 'To do'
+    if (x.checks !== undefined) x.checks = Array.isArray(x.checks) ? x.checks.filter(c => c && typeof c.title === 'string').map(c => ({title:c.title, done:c.done === true})) : []
+  }
+  if (group === 'meetings') {
+    if (x.relay !== undefined && !['pending','failed'].includes(x.relay)) delete x.relay
+    if (x.relayError !== undefined && !Object.hasOwn(relayCodes, x.relayError)) x.relayError = 'unknown'
+    for (const k of ['relayAttempts','relayNext']) if (x[k] !== undefined && !Number.isSafeInteger(x[k])) delete x[k]
+    if (x.analysis !== undefined && !(x.analysis && typeof x.analysis === 'object' && ['summary','tasks','decisions'].every(k => Array.isArray(x.analysis[k])))) delete x.analysis
+    if (x.dur && !/^[0-9: ]+(min)?$/.test(x.dur)) delete x.dur
+  }
+  return x
+}
+function cleanDb(data) {
+  if (!data || typeof data !== 'object') return null
+  const next = {...data}
+  for (const group of transferGroups) next[group] = (Array.isArray(data[group]) ? data[group] : []).map(item => cleanRecord(group, item)).filter(Boolean)
+  return next
+}
 
 async function portableFile(data, readAudio) {
   const files = []
@@ -29,22 +62,18 @@ async function readPortable(file, current) {
   const seen = new Set()
   for (const group of transferGroups) {
     const existing = new Set(current[group].map(item=>item.id))
-    additions[group] = records[group].filter(item=>{
-      if (typeof item.id !== 'string' || !transferId.test(item.id) || seen.has(item.id)) throw Error()
+    if (!Array.isArray(records[group])) throw Error()
+    additions[group] = records[group].map(raw=>{
+      const item = cleanRecord(group, raw)
+      if (!item || typeof item.id !== 'string' || !transferId.test(item.id) || seen.has(item.id)) throw Error()
       seen.add(item.id)
       if (group !== 'ideas' && typeof item.title !== 'string') throw Error()
       if (group !== 'tasks' && typeof item.text !== 'string') throw Error()
-      if (item.history && !Array.isArray(item.history)) throw Error()
       if (item.source && !transferId.test(item.source) && !/^m[0-2]$/.test(item.source)) throw Error()
-      if (item.date && !/^\d{4}-\d\d-\d\d$/.test(item.date)) throw Error()
-      if (group === 'tasks' && (!states.includes(item.status) || !['Normal','High','Low'].includes(item.priority))) throw Error()
-      if (item.dur && !/^[0-9: ]+(min)?$/.test(item.dur)) throw Error()
-      if (item.analysis && !['summary','tasks','decisions'].every(k=>Array.isArray(item.analysis[k]))) throw Error()
       delete item.job
       delete item.error
-      if(item.related&&(!Array.isArray(item.related)||item.related.some(id=>!transferId.test(id))))throw Error()
-      return !existing.has(item.id)
-    })
+      return item
+    }).filter(item=>!existing.has(item.id))
   }
   const media = new Map()
   for (const entry of audio) {

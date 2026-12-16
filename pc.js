@@ -9,6 +9,8 @@ function readPCLaunch(){
 function pcEnabled(){return !demo&&storage.karyaEngine==='codex'}
 let pcBus,readyCheck,pcOnline=false
 const validSession=value=>/^\d{1,5}-[a-f0-9]{64}$/.test(value)&&Number(value.split('-')[0])>0&&Number(value.split('-')[0])<=65535
+const pcReasons={storage:'Codex cannot write its local files. Check disk space and folder permissions.',login:'Sign in to ChatGPT in Codex again and reopen the launcher.',limit:'Codex usage limit reached. Try after it resets.',timeout:'Codex timed out. Check the connection and try again.',network:'Codex could not reach OpenAI. Check the PC connection.',format:'Codex returned unreadable output. Retry with the latest launcher.'}
+const launcherErrors={400:'Launcher rejected the request. Update the launcher and retry.',401:'Launcher key rejected. Reopen Start-Karya.cmd and reconnect.',403:'Launcher key rejected. Reopen Start-Karya.cmd and reconnect.',404:'Launcher is out of date. Download the latest launcher.',409:'Another tab is processing. Retry after it finishes.',413:'Over 120,000 characters. Split the transcript.',500:'Launcher error 500. Check the launcher window and retry.'}
 function pcUnavailable(){
  return Error('No active launcher found. Open Start-Karya.cmd on this PC and keep its window open.')
 }
@@ -17,10 +19,11 @@ async function pcRequest(session,route,data={}){
  const [port,key]=session.split('-')
  let r
  const ctrl=new AbortController()
- const timer=route==='ready'?setTimeout(()=>ctrl.abort(),12000):null
+ const timer=setTimeout(()=>ctrl.abort(),route==='ready'?12000:600000)
  try{
    r=await fetch('http://127.0.0.1:'+port+'/'+route,{method:'POST',redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',signal:ctrl.signal,headers:{'Content-Type':'application/json','X-Karya':key},body:JSON.stringify(data)})
  }catch{
+   if(route!=='ready'&&ctrl.signal.aborted)throw Error(pcReasons.timeout)
    if(route!=='ready')throw Error('Connection interrupted. Check Codex usage before retrying this transcript.')
    const permission=await navigator.permissions?.query({name:'local-network-access'}).catch(()=>null)
    if(permission?.state==='denied')throw Error('Local network access blocked. Allow it for Karya in browser site settings, then reconnect.')
@@ -29,10 +32,9 @@ async function pcRequest(session,route,data={}){
  if(route==='ready'&&r.status!==204)throw pcUnavailable()
   if(r.status===502){
     const code=await r.json().then(x=>x.reason).catch(()=>'')
-    const reasons={storage:'Codex cannot write its local files. Check disk space and folder permissions.',login:'Sign in to ChatGPT in Codex again and reopen the launcher.',limit:'Codex usage limit reached. Try after it resets.',timeout:'Codex timed out. Check the connection and try again.',network:'Codex could not reach OpenAI. Check the PC connection.',format:'Codex returned unreadable output. Retry with the latest launcher.'}
-    throw Error(Object.hasOwn(reasons,code)?reasons[code]:'Codex analysis failed. Check the launcher and ChatGPT access.')
+    throw Error(Object.hasOwn(pcReasons,code)?pcReasons[code]:'Codex analysis failed. Check the launcher and ChatGPT access.')
   }
-  if(!r.ok)throw Error(r.status===413?'Over 120,000 characters. Split the transcript.':r.status===409?'Another tab is processing. Retry after it finishes.':offline)
+  if(!r.ok)throw Error(launcherErrors[r.status]||'Launcher error '+r.status)
   if(route!=='ready')return r.json()
 }
 // Only a live same-origin window may volunteer its session. Never persist it in synced records.
@@ -143,18 +145,8 @@ async function pcReport(m){
  const strings=a=>a.filter(x=>typeof x==='string'&&x.trim()).map(x=>x.slice(0,600))
  const report={tasks:[],notes:strings(data.summary),decisions:strings(data.decisions),questions:[],blockers:[]}
  if(!Array.isArray(data.tasks))throw Error('Invalid Codex result')
- for(const row of data.tasks){
-   const quote=String(row.quote||'').trim(),title=String(row.title||'').trim().slice(0,180)
-   if(!quote||!title||!m.text.includes(quote))continue
-   let owner=String(row.owner||'').trim().slice(0,70)
-   if(!owner||/^speaker\s*\d+$/i.test(owner)||!(' '+normalizeTask(quote)+' ').includes(' '+normalizeTask(owner)+' '))owner=''
-   for(const pair of (storage.teamList||'').split(/[,\n]/)){
-     const aliases=pair.split('=').map(s=>s.trim()).filter(Boolean)
-     if(owner&&aliases.some(x=>normalizeTask(x)===normalizeTask(owner)))owner=aliases[0]
-   }
-   const date=/^\d{4}-\d\d-\d\d$/.test(row.date)&&Number.isFinite(Date.parse(row.date))&&new Date(row.date).toISOString().slice(0,10)===row.date?row.date:''
-   report.tasks.push({title,owner,date,quote,source:m.id,project:m.title,status:'To do',priority:'Normal',model:true,pc:true,checks:strings(row.steps||[]).slice(0,6).map(title=>({title,done:false}))})
- }
+ // Shared acceptance (accept.js): verbatim quote, named non-recipient owner, roster alias, valid date, clean steps.
+ report.tasks=KaryaAccept.acceptTasks({rows:data.tasks,text:m.text,roster:storage.teamList,extra:{source:m.id,project:m.title,status:'To do',priority:'Normal',model:true,pc:true}}).tasks
  if(data.tasks.length&&!report.tasks.length)throw Error('No task matched the original transcript. Review the source.')
  return report
 }
