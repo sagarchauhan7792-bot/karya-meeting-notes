@@ -1,0 +1,31 @@
+KARYA   |   Portable project   |   Start here
+
+1. ZIP ko Extract All karein. "meeting-notes" ko kisi bhi writable folder mein rakhein.
+   Orca mein wahi folder open karein jahan package.json aur Start-Karya.cmd hain.
+   Agar destination par pehle se kaam hai, naya folder use karein.
+
+2. Node.js 24 LTS install karein (https://nodejs.org/).
+   Windows: root wala Start-Karya.cmd double-click karein. Window khuli rakhein.
+   Mac / Linux / terminal: project root se npm start chalayein.
+   Browser: http://127.0.0.1:4173/
+   Sample day: http://127.0.0.1:4173/?demo=1
+   Stop: terminal mein Ctrl+C. Basic app ke liye npm ci zaroori nahi hai.
+
+3. Meetings > Paste transcript > Transcript or notes mein yeh sample daalein, phir Save:
+   Neha will send the draft tomorrow.
+   Tasks mein Neha ka task dekhein. Demo mode se pehle bahar niklein.
+
+4. Audio: .env.example ki copy .env naam se banayein. ELEVENLABS_API_KEY mein
+   apni nayi key sirf us file mein rakhein. App restart karein. Audio requests use credits.
+   Pehle chat mein share hui purani key ko revoke/rotate karein. .env kabhi share na karein.
+
+5. Optional GPT: basic app band karein. Windows par root se Start-with-Codex.cmd
+   chalayein. Isse Codex CLI install hoga aur ChatGPT login maanga ja sakta hai.
+   App mein Cloud settings > Enable cloud analysis chunein. Is mode mein server isi
+   computer par hai. PC band hone par analysis rukega. Private VM ke liye docs/CLOUD.md dekhein.
+
+6. Purana data: pehle app ke More > Transfer devices se backup export karein.
+   Naye app mein isi menu se backup import karein. Backup unencrypted hai. Private rakhein.
+   Sirf source folder copy karne se personal meetings transfer nahi hongi.
+
+README.md = technical map | docs/ANDROID.md = APK build | AGENTS.md = editor handoff

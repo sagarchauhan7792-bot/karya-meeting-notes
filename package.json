@@ -1,0 +1,19 @@
+{
+  "name": "karya-meeting-notes",
+  "private": true,
+  "engines": {
+    "node": ">=22.15"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env services/server.mjs",
+    "test": "node --test tests/cloud.mjs tests/host.mjs && cd apps/web && node --test tests/day.cjs tests/pc.mjs tests/backend.mjs && cd ../android && node test.cjs",
+    "build:web": "cd apps/web && node scripts/embed.mjs",
+    "codex:install": "npm install --prefix tools/codex-pc --no-save --no-fund --no-audit @openai/codex@0.178.0",
+    "codex:login": "node tools/codex-pc/node_modules/@openai/codex/bin/codex.js login",
+    "start:codex": "node --env-file-if-exists=.env services/start-codex.mjs"
+  },
+  "dependencies": {
+    "fake-indexeddb": "^6.2.9",
+    "jsdom": "^26.1.0"
+  }
+}

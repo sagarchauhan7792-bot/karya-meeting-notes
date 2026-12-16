@@ -1,0 +1,9 @@
+karya.example.com {
+  basic_auth {
+    owner REPLACE_WITH_CADDY_HASH_PASSWORD_OUTPUT
+  }
+  reverse_proxy 127.0.0.1:4173 {
+    header_up -Authorization
+    header_up X-Karya-Gateway {env.KARYA_GATEWAY}
+  }
+}

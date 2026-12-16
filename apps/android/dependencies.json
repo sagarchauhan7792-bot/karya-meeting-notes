@@ -1,0 +1,92 @@
+[
+  {
+    "path": "apps/android/assets/base-decoder.int8.onnx",
+    "sha256": "9759d217388a01b3a4c7c15533201067b48ae819c4daafc8624e64b9409dc02d",
+    "bytes": 130672026
+  },
+  {
+    "path": "apps/android/assets/base-encoder.int8.onnx",
+    "sha256": "0b8fb1304b6109976038efff5ace81720e00386f3ff6b54ee8c75291ca0a1e11",
+    "bytes": 29120534
+  },
+  {
+    "path": "apps/android/assets/base-tokens.txt",
+    "sha256": "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+    "bytes": 816730
+  },
+  {
+    "path": "apps/android/kotlin.jar",
+    "sha256": "f31cc53f105a7e48c093683bbd5437561d1233920513774b470805641bedbc09",
+    "bytes": 1747660
+  },
+  {
+    "path": "apps/android/lib/arm64-v8a/libggml-base.so",
+    "sha256": "eef79ceed0a24327c7526013fd048c77f78b0b42af29ed3c71f6164c154f6c2b",
+    "bytes": 1112616
+  },
+  {
+    "path": "apps/android/lib/arm64-v8a/libggml-cpu-android_armv8.0_1.so",
+    "sha256": "d67f8c1291bf3c61561ebea70af1b64b3eb02ec2a719b72938bc0ffcfa244d35",
+    "bytes": 1066072
+  },
+  {
+    "path": "apps/android/lib/arm64-v8a/libggml-cpu-android_armv8.2_1.so",
+    "sha256": "19bf1f213a24ecf34b45903f237eac12fc9621cca4f9a3126a5024ee09482186",
+    "bytes": 1097656
+  },
+  {
+    "path": "apps/android/lib/arm64-v8a/libggml-cpu-android_armv8.6_1.so",
+    "sha256": "9869c58efb5ebd1fd610eaece1c8ff5fc5872cb9ef28a83e6eeb402a9597e066",
+    "bytes": 1113024
+  },
+  {
+    "path": "apps/android/lib/arm64-v8a/libggml.so",
+    "sha256": "4831f85e3bc1e9ed895b8ddad01642152fc7def8b26cde5239be374a4c4a770f",
+    "bytes": 666456
+  },
+  {
+    "path": "apps/android/lib/arm64-v8a/libkarya-cli.so",
+    "sha256": "3b4f924f5cfc4ada1924c017ff615d55195b5d7acf674a813ac1842bec7497b3",
+    "bytes": 7200
+  },
+  {
+    "path": "apps/android/lib/arm64-v8a/libllama-common.so",
+    "sha256": "cc3dff7f39bf8d0e5426802d06fd4aee9c216b9d186314b46cc2dc63a93250af",
+    "bytes": 6512640
+  },
+  {
+    "path": "apps/android/lib/arm64-v8a/libllama-completion-impl.so",
+    "sha256": "9120031feec57e8e4a4363feb93b4b08c4c355db77cf67f079dbe10baaa70abc",
+    "bytes": 103120
+  },
+  {
+    "path": "apps/android/lib/arm64-v8a/libllama.so",
+    "sha256": "4138724337ab959ed51388b35a533e08c84fe741652eb2c9501dc4a8a95bfd4b",
+    "bytes": 4645048
+  },
+  {
+    "path": "apps/android/lib/arm64-v8a/libonnxruntime.so",
+    "sha256": "c7c0e6b0f9c364a4df4bfc9a3a3576b691899e96f4d9beb60f3b3a7ce4bf572c",
+    "bytes": 15988232
+  },
+  {
+    "path": "apps/android/lib/arm64-v8a/libsherpa-onnx-c-api.so",
+    "sha256": "136c16ef29ba19d8681a811027c7d7bdc3a427e2df156e00e3cf624c133149cb",
+    "bytes": 4705424
+  },
+  {
+    "path": "apps/android/lib/arm64-v8a/libsherpa-onnx-cxx-api.so",
+    "sha256": "659d75245e369c79bd2ec03614ef4a15bf6043e51d1d0484ec4e581aee538bcf",
+    "bytes": 410976
+  },
+  {
+    "path": "apps/android/lib/arm64-v8a/libsherpa-onnx-jni.so",
+    "sha256": "5d120ad84111b2799b6425369b847ca1bea0a9b911659d26eeef2244e66b7267",
+    "bytes": 5008104
+  },
+  {
+    "path": "apps/android/sherpa-classes.jar",
+    "sha256": "5ee327cec365eb5465fd9c5b2931a0002287b3110c1eef83e0e8a4c68582add2",
+    "bytes": 216178
+  }
+]

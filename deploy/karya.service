@@ -1,0 +1,26 @@
+[Unit]
+Description=Karya private meeting app and Codex queue
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=karya
+Group=karya
+WorkingDirectory=/opt/karya
+Environment=HOME=/var/lib/karya
+Environment=KARYA_DATA=/var/lib/karya/workspace
+EnvironmentFile=/etc/karya.env
+ExecStart=/usr/bin/node services/server.mjs
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+StateDirectory=karya
+ReadWritePaths=/var/lib/karya
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
