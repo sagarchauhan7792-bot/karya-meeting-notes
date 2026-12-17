@@ -1,6 +1,6 @@
 // Karya service worker: cache-first app shell, network-only API and login. Never caches API responses, redirects or audio.
 // Bump VERSION together with the ?v= on every script tag in index.html (scripts/embed.mjs checks this).
-const VERSION='9',CACHE='karya-v'+VERSION,EXTRA=['/manifest.webmanifest','/icon.svg','/icon-192.png','/icon-512.png']
+const VERSION='10',CACHE='karya-v'+VERSION,EXTRA=['/manifest.webmanifest','/icon.svg','/icon-192.png','/icon-512.png']
 const shell=p=>p==='/'||p==='/index.html'||p!=='/sw.js'&&/^\/[\w.-]+\.(js|webmanifest|svg|png)$/.test(p)
 const good=r=>!!r&&r.ok&&r.type==='basic'&&!r.redirected&&new URL(r.url||'https://x/').pathname!=='/login'
 async function put(cache,key,res){if(good(res))await cache.put(key,res.clone());return res}

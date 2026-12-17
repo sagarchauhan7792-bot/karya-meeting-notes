@@ -143,6 +143,6 @@ test('service worker never caches /api/, login redirects or audio, and caches th
  assert.equal((await go('/','navigate')).type,'opaqueredirect')
  assert.deepEqual(puts,[])
  // Uncached script comes from the network and is cached; a followed redirect is not.
- next=url=>res(url);await go('/app.js?v=9');assert.deepEqual(puts,['/app.js?v=9'])
- next=()=>res('https://app.test/login',{redirected:true});await go('/pc.js?v=9');assert.deepEqual(puts,['/app.js?v=9'])
+ next=url=>res(url);await go('/app.js?v=10');assert.deepEqual(puts,['/app.js?v=10'])
+ next=()=>res('https://app.test/login',{redirected:true});await go('/pc.js?v=10');assert.deepEqual(puts,['/app.js?v=10'])
 })

@@ -165,9 +165,9 @@ async function cloudReport(m){
  const strings=a=>(Array.isArray(a)?a:[]).filter(x=>typeof x==='string'&&x.trim()).map(x=>x.slice(0,600))
  // Same acceptance as Codex (accept.js): verbatim quote, named non-recipient owner, roster alias, valid date, ≤6 steps, review when no owner.
  const body=q=>q.replace(/^\[[\d:]+\]\s*/,'').replace(/^[^:\n]{1,48}:\s*/u,'')
- // Spoken dates ("kal", "Friday tak") are resolved by the rules helper; the model often miscounts weekdays.
- const tasks=KaryaAccept.acceptTasks({rows:data.tasks,text:m.text,roster:storage.teamList,extra:{source:m.id,project:m.title,status:'To do',priority:'Normal',model:true,pc:true}}).tasks.map(t=>{const d=typeof meetingDue==='function'&&meetingDue(body(t.quote),m.date);return d?{...t,date:d}:t})
- return {tasks,notes:strings(data.summary),decisions:strings(data.decisions),questions:strings(data.questions),blockers:strings(data.blockers),cloud:true}
+ // Due dates come only from what the task's own lines say ("kal", "Friday tak"), resolved by the rules helper: the model miscounts weekdays and borrows dates from neighbouring requests.
+ const tasks=KaryaAccept.acceptTasks({rows:data.tasks,text:m.text,roster:storage.teamList,extra:row=>({source:m.id,project:m.title,status:'To do',priority:'Normal',model:true,pc:true,notes:typeof row?.details==='string'?row.details.trim().slice(0,1200):''})}).tasks.map(t=>{const d=typeof meetingDue==='function'&&meetingDue(body(t.quote),m.date);return typeof meetingDue==='function'?{...t,date:d||''}:t})
+ return {tasks,notes:strings(data.summary),decisions:strings(data.decisions),questions:strings(data.questions),blockers:strings(data.blockers),cloud:true,replace:true}
 }
 function toggleCloudAI(){
  if(demo)return

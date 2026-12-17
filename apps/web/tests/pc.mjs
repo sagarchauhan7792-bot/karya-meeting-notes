@@ -260,3 +260,25 @@ test('Cloud AI failure falls back to Rules with a visible note, no speech retry;
  assert.equal(db.tasks.length,1,'Rules task upgraded, not duplicated')
  assert.equal(db.tasks[0].title,'Send the draft');assert.equal(db.tasks[0].owner,'Neha');assert.equal(db.tasks[0].date,'2026-12-17')
 })
+test('Cloud AI details become task notes; re-analysis replaces untouched vague tasks but keeps edited ones',async t=>{
+ const w=cloudApp(t),id='00000000-0000-4000-8000-000000000009'
+ const text='Rahul: Neha, logo bana do Ayurveda naam ke saath.\nRahul: Aur pages bhi bana dena.'
+ let reply={summary:['Logo discussed'],decisions:[],questions:[],blockers:[],tasks:[
+  {title:'Change logo',details:'',owner:'',date:'',quote:'Rahul: Neha, logo bana do Ayurveda naam ke saath.',steps:[]},
+  {title:'Create pages',details:'',owner:'',date:'',quote:'Rahul: Aur pages bhi bana dena.',steps:[]}]}
+ w.fetch=async(url,opt)=>{w.calls.push([url]);return {ok:true,status:200,json:async()=>reply}}
+ w.enqueue({id,title:'Voice note',date:'2026-12-16',text},'text')
+ await idle(w)
+ assert.deepEqual(JSON.parse(w.eval('JSON.stringify(db.tasks.map(t=>t.title).sort())')),['Change logo','Create pages'])
+ // The user edits one task (adds history); the other stays untouched.
+ w.eval("(()=>{const t=db.tasks.find(t=>t.title==='Create pages');t.history=['edited'];t.owner='Neha';save()})()")
+ reply={...reply,tasks:[{title:'Design Ayurveda clinic logo with the brand name',details:'Create a new logo that shows the name "Ayurveda". Not specified in the meeting: colours.',owner:'Neha',date:'',quote:'Rahul: Neha, logo bana do Ayurveda naam ke saath.',steps:['Collect references','Draft 3 options','Share for approval']}]}
+ w.scanPast();w.scanNow();await idle(w)
+ const titles=JSON.parse(w.eval('JSON.stringify(db.tasks.map(t=>t.title).sort())'))
+ assert.deepEqual(titles,['Create pages','Design Ayurveda clinic logo with the brand name'],'vague untouched task replaced, edited task kept')
+ const logo=JSON.parse(w.eval("JSON.stringify(db.tasks.find(t=>t.title.startsWith('Design')))"))
+ assert.match(logo.notes,/shows the name "Ayurveda"/);assert.equal(logo.autoNotes,logo.notes);assert.equal(logo.checks.length,3)
+ render=w.eval("taskList(db.tasks)")
+ assert.match(render,/class="desc">Create a new logo/)
+})
+let render

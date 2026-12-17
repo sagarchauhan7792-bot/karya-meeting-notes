@@ -109,7 +109,9 @@ function sameQuote(a,b){
 function processMeeting(m,source=m.text,report=autoExtract(m,source,knownPeople())){
   const added=[]
   const related=[]
-  const all=db.tasks.map(t=>{
+  // A full Cloud AI report replaces this meeting's untouched automatic tasks (never edited, still To do) instead of piling up next to them.
+  const untouched=t=>t.source===m.id&&t.automatic&&!t.sample&&t.status==='To do'&&!t.history?.length&&(!t.notes||t.notes===t.autoNotes)
+  const all=(report.replace?db.tasks.filter(t=>!untouched(t)):db.tasks).map(t=>{
     if(t.pc||t.suggested||!t.review||!t.automatic||t.source!==m.id)return t
     const owner=canonicalOwner(t)
     return owner?{...t,owner,review:false}:t
@@ -131,7 +133,7 @@ function processMeeting(m,source=m.text,report=autoExtract(m,source,knownPeople(
       old.status!=='Done'&&normalizeTask(old.title)===normalizeTask(t.title)&&
       normalizeTask(old.owner)===normalizeTask(t.owner)&&old.date===t.date)
     if(match){related.push(match.id);continue}
-    const item={...t,id:uid(),automatic:true,review:!t.owner||!!t.suggested,notes:'',checks:t.uncertain?[]:t.checks||[]}
+    const item={...t,id:uid(),automatic:true,review:!t.owner||!!t.suggested,notes:t.notes||'',autoNotes:t.notes||'',checks:t.uncertain?[]:t.checks||[]}
     added.push(item)
   }
   const linked=prior.filter(item=>item.source===m.id||related.includes(item.id))

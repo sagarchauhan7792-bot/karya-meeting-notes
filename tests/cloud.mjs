@@ -115,3 +115,14 @@ test('speaker of a command is not its owner unless the line is first-person',()=
  // "mein" (Hindi "in") is not a first-person marker.
  assert.equal(A.ownerFor('Rahul','Rahul: Report meeting mein share karna.'),'')
 })
+test('spoken deadlines: "N din" counts only with mein/tak/baad/within, not as a duration',async()=>{
+ const {readFileSync}=await import('node:fs')
+ const src=readFileSync(new URL('../apps/web/public/actions.js',import.meta.url),'utf8').split('function extractMeeting')[0]
+ const meetingDue=new Function(src+';return meetingDue')()
+ const d='2026-12-17'
+ assert.equal(meetingDue('Panchakarma package ka plan bhi bana lo, 7 din aur 14 din wala',d),'')
+ assert.equal(meetingDue('3 din mein bhej dena',d),'2026-12-20')
+ assert.equal(meetingDue('within 5 days please',d),'2026-12-22')
+ assert.equal(meetingDue('2 दिन में',d),'2026-12-19')
+ assert.equal(meetingDue('Friday tak bhejna',d),'2026-12-18')
+})
