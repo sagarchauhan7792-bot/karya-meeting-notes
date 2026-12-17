@@ -76,7 +76,7 @@ function makeMinutes(m,report,added,duplicateCount){
   const section=(label,items)=>{
     if(items.length)lines.push('',label,...items.map(s=>'• '+s))
   }
-  section('Key points',report.notes.slice(0,10))
+  section('Key points',report.notes.slice(0,report.cloud?16:10))
   section('Decisions',report.decisions)
   section('Action items',added.map(t=>[t.title,t.owner||'Owner open',t.date||'Date open'].join(' · ')))
   section('Waiting on',report.blockers)
@@ -101,8 +101,12 @@ function canonicalOwner(t){
   }
   return name
 }
+// A model quote (one or more full lines) may contain a shorter Rules quote from the same line, and vice versa.
+function sameQuote(a,b){
+  a=normalizeTask(a);b=normalizeTask(b)
+  return !!a&&!!b&&(a===b||a.length>=12&&b.includes(a)||b.length>=12&&a.includes(b))
+}
 function processMeeting(m,source=m.text,report=autoExtract(m,source,knownPeople())){
-  
   const added=[]
   const related=[]
   const all=db.tasks.map(t=>{
@@ -113,7 +117,7 @@ function processMeeting(m,source=m.text,report=autoExtract(m,source,knownPeople(
   const prior=all.filter(t=>!t.sample)
   for(const t of report.tasks){
     if(!t.pc)t.owner=canonicalOwner(t)
-    const existing=prior.find(old=>old.source===m.id&&normalizeTask(old.quote)===normalizeTask(t.quote)&&!old.model&&old.automatic)
+    const existing=prior.find(old=>old.source===m.id&&(t.model?sameQuote(old.quote,t.quote):normalizeTask(old.quote)===normalizeTask(t.quote))&&!old.model&&old.automatic)
     if(existing&&t.model){
       if(existing.review||!existing.history&&!existing.notes&&existing.status==='To do'){
         const updated={...existing,...t,owner:existing.owner||t.owner,review:!(existing.owner||t.owner),checks:existing.checks?.length?existing.checks:t.checks}
@@ -123,7 +127,7 @@ function processMeeting(m,source=m.text,report=autoExtract(m,source,knownPeople(
       related.push(existing.id);continue
     }
     const match=[...prior,...added].find(old=>
-      old.source===m.id&&normalizeTask(old.quote)===normalizeTask(t.quote)&&(!t.model||normalizeTask(old.title)===normalizeTask(t.title))||
+      old.source===m.id&&normalizeTask(old.quote)===normalizeTask(t.quote)&&(!t.model||normalizeTask(old.title)===normalizeTask(t.title)||old.model&&normalizeTask(old.owner)===normalizeTask(t.owner))||
       old.status!=='Done'&&normalizeTask(old.title)===normalizeTask(t.title)&&
       normalizeTask(old.owner)===normalizeTask(t.owner)&&old.date===t.date)
     if(match){related.push(match.id);continue}
@@ -249,19 +253,22 @@ async function drainQueue(){
           patchMeeting(id,{job:''})
           continue
         }
-        let report
+        let report,cloudNote=''
         if(pc)try{report=await pcReport(m)}catch(err){
           if(!err.waitPC||m.relay==='pending'||storage.waitForCodex==='yes')throw err
           pc=false;fallback=true
         }
-        if(!pc)report=autoExtract(m,m.text,knownPeople())
+        // Cloud AI failure never loses the meeting or re-runs speech: Rules notes are saved and Retry re-analyses the text.
+        if(!pc&&cloudAI())try{report=await cloudReport(m)}catch(err){cloudNote=err.message}
+        const cloud=!!report?.cloud,local=!pc&&!cloud
+        if(local)report=autoExtract(m,m.text,knownPeople())
         if(!pc&&m.analysis?.tasks)for(const item of parse(m).tasks){
           if(item.quote&&!report.tasks.some(t=>normalizeTask(t.quote)===normalizeTask(item.quote)))report.tasks.push(item)
         }
-        const ai=!pc&&await enrichReport(m,report)
+        const ai=local&&await enrichReport(m,report)
         if(meet(id)?.job!=='text')continue
-        const result=processMeeting({...m,relay:undefined,engine:pc?'Codex CLI':fallback?(ai?'Browser AI · Codex offline':'Rules · Codex offline'):ai?'Browser AI + rules':'Rules',job:'',error:''},m.text,report)
-        notify((fallback?'Codex offline · Browser notes · ':'Notes saved · ')+result.added.length+' new tasks')
+        const result=processMeeting({...m,relay:undefined,engine:pc?'Codex CLI':cloud?'Cloud AI':fallback?(ai?'Browser AI · Codex offline':'Rules · Codex offline'):ai?'Browser AI + rules':'Rules',job:'',error:cloudNote?(cloudNote+' Basic Rules notes saved · Retry to analyse with Cloud AI.').slice(0,160):''},m.text,report)
+        notify((fallback?'Codex offline · Browser notes · ':cloudNote?'Cloud AI unavailable · Rules notes · ':'Notes saved · ')+result.added.length+' new tasks')
       }catch(e){
         if(meet(id)){
           try{patchMeeting(id,{job:m.job==='audio'?'failed':e.waitPC?'pcWait':'analysisError',error:String(e.message).slice(0,160)})}
@@ -279,7 +286,7 @@ function queuePanel(){
 }
 function captureSettings(){
   if(demo)return exitDemo()
-  modal('Recording settings','<p>When automatic transcription is on, new recordings and audio imports go through your private site to ElevenLabs. Credits apply. Only record and share with permission. </p>'+btn('Phone & PC','relayView()','btn')+btn('Codex CLI · '+(pcEnabled()?'On':'Setup'),'pcMenu()','btn')+sel('mode','New audio',['Hindi / Hinglish','Detect language','Save audio only'],storage.captureMode||'Hindi / Hinglish')+field('names','Team aliases (optional)',storage.teamList||'')+'<small>Akshit=अक्षित, HR=एचआर</small>'+wrap(btn('Save','applyCapture()','primary')))
+  modal('Recording settings','<p>When automatic transcription is on, new recordings and audio imports go through your private site to ElevenLabs. Credits apply. Only record and share with permission. </p>'+btn('Phone & PC','relayView()','btn')+btn('Codex CLI · '+(pcEnabled()?'On':'Setup'),'pcMenu()','btn')+(document.querySelector('meta[name="karya-ai"]')&&!demo?btn('Cloud AI · '+(cloudAI()?'On':'Off'),'toggleCloudAI()','btn'):'')+sel('mode','New audio',['Hindi / Hinglish','Detect language','Save audio only'],storage.captureMode||'Hindi / Hinglish')+field('names','Team aliases (optional)',storage.teamList||'')+'<small>Akshit=अक्षित, HR=एचआर</small>'+wrap(btn('Save','applyCapture()','primary')))
   window.applyCapture=()=>{const names=val('names');if(names.length>4000)return notify('Keep team aliases under 4,000 characters.');storage.captureMode=val('mode');if(names!==(storage.teamList||'')){storage.teamList=names;storage.teamListAt=String(Date.now())}closePop();render()}
 }
 function exitDemo(){location.assign('/')}
