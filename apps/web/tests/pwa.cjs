@@ -116,16 +116,21 @@ test('service worker registers only on https, not on loopback or http',async t=>
 })
 test('service worker never caches /api/, login redirects or audio, and caches the versioned shell',async()=>{
  const src=fs.readFileSync('public/sw.js','utf8'),on={},puts=[],msgs=[],fetched=[],store=new Map()
- const res=(url,o={})=>({ok:true,status:200,type:'basic',redirected:false,url,clone(){return this},text:async()=>html,...o})
+ const res=(url,o={})=>({ok:true,status:200,type:'basic',redirected:false,url,clone(){return this},text:async()=>html,arrayBuffer:async()=>new TextEncoder().encode(html).buffer,headers:{},...o})
  let next=url=>res(url)
  const cache={match:async r=>store.get(typeof r==='string'?r:new URL(r.url).pathname+new URL(r.url).search),put:async(k,r)=>{const key=typeof k==='string'?k:new URL(k.url).pathname+new URL(k.url).search;puts.push(key);store.set(key,r)}}
  const self={addEventListener:(n,f)=>on[n]=f,skipWaiting(){},clients:{claim:async()=>{},matchAll:async()=>[{postMessage:m=>msgs.push(m)}]}}
- vm.runInNewContext(src,{self,URL,location:new URL('https://app.test/sw.js'),fetch:async(r,o)=>{const u=typeof r==='string'?new URL(r,'https://app.test').href:r.url;fetched.push(u);return next(u)},caches:{open:async()=>cache,keys:async()=>['karya-v1','other'],delete:async()=>true}})
+ vm.runInNewContext(src,{self,URL,Response:class{constructor(b,i){Object.assign(this,{ok:true,type:'basic',redirected:false,status:i.status,headers:i.headers,url:''});this.body=b}clone(){return this}async text(){return new TextDecoder().decode(this.body)}async arrayBuffer(){return this.body}},location:new URL('https://app.test/sw.js'),fetch:async(r,o)=>{const u=typeof r==='string'?new URL(r,'https://app.test').href:r.url;fetched.push(u);return next(u)},caches:{open:async()=>cache,keys:async()=>['karya-v1','other'],delete:async()=>true}})
  const go=async(path,mode='no-cors',method='GET')=>{let p=null;const waits=[];on.fetch({request:{url:'https://app.test'+path,mode,method},respondWith:x=>p=x,waitUntil:x=>waits.push(x)});const out=p&&await p;await Promise.all(waits);return out}
- // Install while signed out: the shell redirects to /login, nothing is cached.
+ // Install while signed out: the shell redirects to /login, install fails (the running version keeps its cache), nothing is cached.
  next=url=>res('https://app.test/login',{redirected:true})
- let w=[];on.install({waitUntil:x=>w.push(x)});await Promise.all(w)
+ let w=[];on.install({waitUntil:x=>w.push(x)});await assert.rejects(Promise.all(w))
  assert.deepEqual(puts,[])
+ // One shell file missing (404) or offline: install fails as a whole, nothing partial is written.
+ for(const bad of [url=>url.endsWith('/flow.js?v=10')?res(url,{ok:false,status:404}):res(url),url=>{if(url.includes('icon-512'))throw TypeError('offline');return res(url)}]){
+  next=bad;w=[];on.install({waitUntil:x=>w.push(x)});await assert.rejects(Promise.all(w))
+  assert.deepEqual(puts,[])
+ }
  // Signed in: index, every versioned script, manifest and icons.
  next=url=>res(url);w=[];on.install({waitUntil:x=>w.push(x)});await Promise.all(w)
  const scripts=[...html.matchAll(/<script src="([^"]+)"/g)].map(m=>'/'+m[1])
@@ -137,7 +142,7 @@ test('service worker never caches /api/, login redirects or audio, and caches th
  assert.deepEqual(fetched,[]);assert.deepEqual(puts,[])
  // Cached shell answers navigations instantly; an expired session redirect is passed on, never cached, and the page is told to sign in.
  next=()=>({type:'opaqueredirect',ok:false,status:0,redirected:false,url:'',clone(){return this}})
- assert.equal((await go('/?action=record','navigate')).url,'https://app.test/')
+ const cached=await go('/?action=record','navigate');assert.equal(cached.status,200);assert.match(await cached.text(),/<script src=/)
  assert.deepEqual(puts,[]);assert.equal(JSON.stringify(msgs),'[{"type":"signin"}]')
  store.clear()
  assert.equal((await go('/','navigate')).type,'opaqueredirect')
@@ -145,4 +150,33 @@ test('service worker never caches /api/, login redirects or audio, and caches th
  // Uncached script comes from the network and is cached; a followed redirect is not.
  next=url=>res(url);await go('/app.js?v=10');assert.deepEqual(puts,['/app.js?v=10'])
  next=()=>res('https://app.test/login',{redirected:true});await go('/pc.js?v=10');assert.deepEqual(puts,['/app.js?v=10'])
+})
+test('typeless imported audio gets its MIME type from the extension; long or unsafe titles make a safe file name',t=>{
+ const w=app(t)
+ for(const [name,type] of [['a.m4a','audio/mp4'],['a.amr','audio/amr'],['a.mp3','audio/mpeg'],['a.wav','audio/wav'],['a.ogg','audio/ogg'],['a.webm','audio/webm'],['a.aac','audio/aac'],['a.opus','audio/ogg'],['a.3gp','audio/3gpp']]){
+  const f=w.audioFile(new File(['x'],name),{title:'T',date:'2026-12-17'})
+  assert.equal(f.type,type,name);assert.equal(f.name,'T 2026-12-17.'+name.split('.')[1])
+ }
+ assert.equal(w.audioFile(new File(['x'],'a.m4a',{type:'application/octet-stream'}),{title:'T',date:'2026-12-17'}).type,'audio/mp4')
+ assert.equal(w.audioFile(new Blob(['x'],{type:'audio/ogg;codecs=opus'}),{title:'T',date:'2026-12-17'}).type,'audio/ogg')
+ const f=w.audioFile(new Blob(['x'],{type:'audio/mp4'}),{title:'A\u0001b\\c/d:e*f?g"h<i>j|k\u007f '+'x'.repeat(200),date:'2026-12-17'})
+ assert.match(f.name,/^A-b-c-d-e-f-g-h-i-j-k- x+ 2026-12-17\.m4a$/)
+ assert.equal(f.name.length,80+' 2026-12-17.m4a'.length)
+ assert.equal(w.audioFile(new Blob(['x']),{title:'???',date:'2026-12-17'}).name,'- 2026-12-17.webm')
+})
+test('a service worker update reloads the page once, but never during recording, processing or unsaved input',async t=>{
+ const open=(controller=true)=>{
+  const on={},w=app(t,'https://karya.example/',w=>Object.defineProperty(w.navigator,'serviceWorker',{value:{controller:controller?{}:null,register:async()=>{},addEventListener:(n,f)=>on[n]=f}}))
+  w.reloads=0;w.eval('reloadApp=()=>{reloads++}');w.update=()=>on.controllerchange();return w
+ }
+ let w=open(false);w.update();assert.equal(w.reloads,0,'first install taking control is not an update')
+ w=open();w.update();w.update();assert.equal(w.reloads,1,'reloads once')
+ w=open();w.eval('active=true');w.update();assert.equal(w.reloads,0)
+ const toast=w.document.getElementById('toast');assert.match(toast.textContent,/Update ready/)
+ toast.querySelector('button').click();assert.equal(w.reloads,1,'Reload button')
+ w=open();w.eval('running=true');w.update();assert.equal(w.reloads,0)
+ w=open();w.edit();w.update();assert.equal(w.reloads,1,'an untouched form does not block')
+ w=open();w.edit();w.document.getElementById('title').value='Call the venue';w.update()
+ assert.equal(w.reloads,0);assert.match(w.document.getElementById('toast').textContent,/Update ready/)
+ w=open();w.edit();w.document.getElementById('status').value='Done';w.update();assert.equal(w.reloads,0,'changed select')
 })

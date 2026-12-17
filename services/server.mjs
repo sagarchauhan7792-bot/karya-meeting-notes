@@ -3,6 +3,7 @@ import {spawn} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import {readFileSync,readdirSync} from 'node:fs'
 import {resolve} from 'node:path'
+import {createHash} from 'node:crypto'
 import {store,nextJob,MAX_ATTEMPTS} from './queue.mjs'
 import {analyze,same} from '../tools/codex-pc/worker.mjs'
 import {FixedLengthStream} from './stream.mjs'
@@ -19,8 +20,18 @@ const assets=new URL('public/',root)
 const files=Object.fromEntries(readdirSync(assets).map(f=>['/'+f,readFileSync(new URL(f,assets),/\.(zip|png|jpe?g|gif|webp|ico|woff2?|ttf|pdf|wasm|mp3|mp4|webm)$/i.test(f)?'base64':'utf8')]))
 const enabled=process.env.KARYA_CODEX==='1'
 if(enabled){
- files['/index.html']=files['/index.html'].replace(/<script src="flow\.js(?:\?v=\d+)?">/,m=>'<script src="hosted.js"></script>'+m)
+ files['/index.html']=files['/index.html'].replace(/<script src="flow\.js(\?v=\w+)?">/,(m,v='')=>'<script src="hosted.js'+v+'"></script>'+m)
  files['/hosted.js']=readFileSync(new URL('hosted.js',import.meta.url),'utf8')
+}
+// Same as scripts/embed.mjs: one content hash (hosted.js included) replaces every ?v= and the service worker VERSION, so an installed app never keeps stale scripts.
+{
+ const v=files['/index.html'].match(/\?v=(\w+)"/)?.[1],hash=createHash('sha256')
+ for(const name of Object.keys(files).sort())hash.update(name+'\0'+files[name]+'\0')
+ const build=hash.digest('hex').slice(0,12)
+ if(v&&files['/sw.js']?.includes("VERSION='"+v+"'")){
+  files['/index.html']=files['/index.html'].replaceAll('?v='+v+'"','?v='+build+'"')
+  files['/sw.js']=files['/sw.js'].replace("VERSION='"+v+"'","VERSION='"+build+"'")
+ }
 }
 globalThis.FixedLengthStream=FixedLengthStream
 globalThis.files=files

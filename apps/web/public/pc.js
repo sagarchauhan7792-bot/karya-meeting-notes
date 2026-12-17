@@ -167,7 +167,11 @@ async function cloudReport(m){
  const body=q=>q.replace(/^\[[\d:]+\]\s*/,'').replace(/^[^:\n]{1,48}:\s*/u,'')
  // Due dates come only from what the task's own lines say ("kal", "Friday tak"), resolved by the rules helper: the model miscounts weekdays and borrows dates from neighbouring requests.
  const tasks=KaryaAccept.acceptTasks({rows:data.tasks,text:m.text,roster:storage.teamList,extra:row=>({source:m.id,project:m.title,status:'To do',priority:'Normal',model:true,pc:true,notes:typeof row?.details==='string'?row.details.trim().slice(0,1200):''})}).tasks.map(t=>{const d=typeof meetingDue==='function'&&meetingDue(body(t.quote),m.date);return typeof meetingDue==='function'?{...t,date:d||''}:t})
- return {tasks,notes:strings(data.summary),decisions:strings(data.decisions),questions:strings(data.questions),blockers:strings(data.blockers),cloud:true,replace:true}
+ // Some transcript parts failed on the server: keep what came back, but never replace (tasks from the missing parts would be deleted).
+ const partial=Number.isSafeInteger(data.partial)&&data.partial>0?data.partial:0
+ // Like Codex: tasks that all fail the source check are an error, never an empty report that would wipe the meeting's tasks. Replace only with real tasks.
+ if(data.tasks.length&&!tasks.length)throw Error('Cloud AI tasks did not match the transcript. Review the source.')
+ return {tasks,notes:strings(data.summary),decisions:strings(data.decisions),questions:strings(data.questions),blockers:strings(data.blockers),cloud:true,partial,replace:tasks.length>0&&!partial}
 }
 function toggleCloudAI(){
  if(demo)return

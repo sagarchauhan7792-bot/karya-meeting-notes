@@ -13,8 +13,11 @@ function taskList(arr){return card(arr.map(t=>'<div class="item">'+btn(t.status=
 function meetingList(arr){return card(arr.map((m,i)=>'<div class="item"><span class="badge c'+(i%3+1)+'">'+ic(m.media?'logo':i%2?'video':'logo')+'</span>'+btn(esc(m.title)+'<small>'+esc([when(m.date),m.job?'Pending':m.relay==='failed'?relayFailure(m):m.relay?'Waiting for PC':m.dur,db.tasks.filter(t=>t.source==m.id||m.related?.includes(t.id)).length+' tasks',m.sample?'Sample':''].filter(Boolean).join(' · '))+'</small>',"meeting('"+m.id+"')",'grow')+(m.media?audioButtons(m.id):icon('note',"meeting('"+m.id+"')"))+'</div>').join('')||empty('Record or import your first meeting.'))}
 // Recordings stay in IndexedDB; Save downloads a named file, Share hands it to the system sheet (WhatsApp etc.) where files can be shared.
 const audioTypes={'audio/webm':'webm','video/webm':'webm','audio/mp4':'m4a','audio/x-m4a':'m4a','audio/m4a':'m4a','audio/aac':'aac','video/mp4':'mp4','audio/ogg':'ogg','audio/opus':'opus','audio/mpeg':'mp3','audio/mp3':'mp3','audio/wav':'wav','audio/x-wav':'wav','audio/wave':'wav','audio/flac':'flac','audio/3gpp':'3gp','video/3gpp':'3gp','audio/amr':'amr','video/quicktime':'mov'}
+// Imported files often have no MIME type: derive it from the extension so share targets accept them.
+const extTypes={m4a:'audio/mp4',mp4:'video/mp4',amr:'audio/amr',mp3:'audio/mpeg',wav:'audio/wav',ogg:'audio/ogg',oga:'audio/ogg',webm:'audio/webm',aac:'audio/aac',opus:'audio/ogg','3gp':'audio/3gpp',flac:'audio/flac',mov:'video/quicktime'}
 function audioFile(b,m){const type=String(b.type||'').split(';')[0].trim().toLowerCase(),ext=audioTypes[type]||String(b.name||'').match(/\.(\w{2,4})$/)?.[1].toLowerCase()||'webm'
-return new File([b],(String(m.title||'Meeting')+' '+(m.date||day())).replace(/[\\/:*?"<>|\u0000-\u001f]+/g,'-').replace(/\s+/g,' ').trim()+'.'+ext,{type:type||'audio/webm'})}
+const title=Array.from(String(m.title||'Meeting').replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g,'-').replace(/\s+/g,' ').trim()).slice(0,80).join('').trim()||'Meeting'
+return new File([b],title+' '+String(m.date||day()).replace(/[^\d-]/g,'')+'.'+ext,{type:audioTypes[type]?type:extTypes[ext]||type||'audio/webm'})}
 function canShareFiles(){try{return !!navigator.canShare?.({files:[new File([''],'Karya.webm',{type:'audio/webm'})]})}catch{return false}}
 function audioButtons(id,text){const q=esc(JSON.stringify(id)),b=text?(s,a,i)=>btn(s,a,'',i):icon;return b('Save audio','audioOut('+q+')','down')+(canShareFiles()?b('Share audio','audioOut('+q+',true)','share'):'')}
 async function audioOut(id,share=false,b,m=meet(id)||{}){try{b ||= await mediaStore(id)}catch{}
@@ -22,7 +25,7 @@ if(!b)return notify('Audio unavailable')
 const f=audioFile(b,m)
 if(share&&navigator.canShare?.({files:[f]}))try{return await navigator.share({files:[f],title:f.name})}catch(e){if(e.name==='AbortError')return}
 download(f.name,f);if(share)notify('Sharing unavailable · Audio saved')}
-function toggle(id){let t=get(id);if(t.review)return edit(id);t.status=t.status=='Done'?'To do':'Done';t.finished=t.status=='Done'?day():'';save()}
+function toggle(id){let t=get(id);if(!t)return;if(t.review)return edit(id);t.status=t.status=='Done'?'To do':'Done';t.finished=t.status=='Done'?day():'';t.userEdited=true;save()}
 function render(){
 $('topbar').innerHTML='<div>'+btn(ic('logo')+'Karya',"go('Home')",'brand')+'<nav>'+['Home','Tasks','Meetings','Ideas','More'].map(n=>btn(n,"go('"+n+"')",n==page?'on':'',n)).join('')+'</nav><div class="tools">'+icon('search','searchBox()')+icon('bell','dailyBrief()')+btn('SC',"go('More')",'avatar')+'</div></div>'
 let a=openTasks(),today=a.filter(t=>t.date==day()),over=a.filter(late),done=db.tasks.filter(t=>t.status=='Done'),review=btn('View all',"go('Tasks')",'accent'),record=btn('Record meeting','permit(record)','dark','mic'),dump=btn('Brain dump','idea()','btn','Ideas'),newTask=btn('Add task','edit()','primary','plus'),imp=btn('Import','importPanel()','btn','up'),s='<div class="row"><h1>'+page+'</h1>'+(page=='Tasks'?newTask:page=='Ideas'?dump:page=='Meetings'?imp:'')+'</div>'
@@ -66,10 +69,10 @@ function edit(id,seed={}){let t=get(id)||seed,m=meet(t.source)
 modal(id?'Task details':'New task',field('title','Task',t.title)+btn('Dictate task','speak("title")'.replaceAll('"',"'"),'accent','mic')+field('owner','Assigned to',t.owner)+field('project','Project',t.project)+'<div class="line"><div class="grow">'+field('date','Due date',t.date,'date')+'</div><div class="grow">'+field('mins','Estimate (min)',t.mins,'number')+'</div></div><div class="line"><div class="grow">'+sel('status','Status',states,t.status)+'</div><div class="grow">'+sel('priority','Priority',['Normal','High','Low'],t.priority)+'</div></div>'+stepFields(t)+field('notes','Steps, dependencies & approval notes',t.notes,'area')+btn('Plan steps','aiPlan()','accent')+(t.history?'<details><summary>Change history</summary><pre>'+esc(t.history.join('\n'))+'</pre></details>':'')+(m&&m.media&&stamp(t.quote)!=null?btn('Play source','listen()','btn','logo')+'<div id=sourcePlayer></div>':'')+(m?'<p>'+btn('Source · '+esc(m.title),"meeting('"+m.id+"')",'accent')+'</p><small>'+esc(t.quote)+'</small>':'')+wrap(btn('Save task','commitTask()','primary')+(id?btn('Calendar','calendar()','btn')+btn('Follow up','follow()','btn')+btn('Delete','removeTask()','accent'):'')))
 if(id&&get(id))trackEditor('task',id,['title','owner','project','date','mins','status','priority','notes'])
 window.listen=async()=>{let b=await mediaStore(m.id);if(!b)return notify('Audio unavailable');let a=document.createElement('audio');if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(b);a.src=url;a.controls=true;$('sourcePlayer').replaceChildren(a);a.onloadedmetadata=()=>{a.currentTime=stamp(t.quote);a.play().catch(()=>notify('Tap play'))}}
-window.commitTask=()=>{if(!val('title'))return notify('Enter a task');if(id&&get(id))t=get(id);let dup=similar(val('title'),id);if(dup&&!confirm('Similar task: '+dup.title+'. Save separately?'))return
+window.commitTask=()=>{if(!val('title'))return notify('Enter a task');const gone=!!id&&!get(id);if(id&&!gone)t=get(id);let dup=similar(val('title'),id);if(dup&&!confirm('Similar task: '+dup.title+'. Save separately?'))return
 // If another tab changed this task, merge only the fields edited here onto the newer record.
 const e=id&&editing('task',id),stale=!!(e&&JSON.stringify(t)!==e.base),v=n=>stale&&val(n)===e.orig[n]?t[n]??'':val(n)
-let x={...t,id:id||uid(),checks:Array.isArray(t.checks)?t.checks.map((c,i)=>{if(!stale)return {...c,done:$('sub'+i).checked};const j=e.checks.findIndex(o=>o.title===c?.title),box=j>=0&&$('sub'+j);return {...c,done:box&&box.checked!==e.checks[j].done?box.checked:!!c?.done}}):[]};for(let n of ['title','project','owner','date','mins','status','priority','notes'])x[n]=v(n);x.review=!x.owner&&!!t.review&&x.status!=='Done';x.finished=x.status=='Done'?t.finished||day():'';if(id){x.history=[day()+' · '+[t.status,t.owner,t.date].join(' / ')+' → '+[x.status,x.owner,x.date].join(' / '),...(t.history||[])];Object.assign(t,x)}else db.tasks.unshift(x);closePop();save();notify('Task saved')}
+let x={...t,id:id||uid(),checks:Array.isArray(t.checks)?t.checks.map((c,i)=>{if(!stale)return {...c,done:$('sub'+i).checked};const j=e.checks.findIndex(o=>o.title===c?.title),box=j>=0&&$('sub'+j);return {...c,done:box&&box.checked!==e.checks[j].done?box.checked:!!c?.done}}):[]};for(let n of ['title','project','owner','date','mins','status','priority','notes'])x[n]=v(n);x.review=!x.owner&&!!t.review&&x.status!=='Done';x.finished=x.status=='Done'?t.finished||day():'';x.userEdited=true;if(id){x.history=[day()+' · '+[t.status,t.owner,t.date].join(' / ')+' → '+[x.status,x.owner,x.date].join(' / '),...(t.history||[])];Object.assign(t,x);if(gone)db.tasks.unshift(t)}else db.tasks.unshift(x);closePop();save();notify(gone?'Task saved · It was replaced or removed meanwhile, so your version was restored':'Task saved')}
 window.removeTask=()=>{if(confirm('Delete task?')){db.tasks=db.tasks.filter(x=>x.id!=id);closePop();save()}}
 window.calendar=()=>{if(!val('date'))return notify('Choose a due date');let d=val('date').replaceAll('-','');window.open('https://calendar.google.com/calendar/render?action=TEMPLATE&text='+encodeURIComponent(val('title'))+'&dates='+d+'/'+new Date(Date.parse(val('date'))+86400000).toISOString().slice(0,10).replaceAll('-',''),'_blank','noopener')}
 window.follow=()=>modal('Follow-up draft',field('draft','Review before sharing','Hi '+(t.owner||'team')+', could you share an update on “'+t.title+'”'+(t.date?' (due '+fmt(t.date)+')':'')+'? Please mention any blockers.','area')+btn('Open WhatsApp','shareDraft()','primary')+btn('Copy message',"copyText('draft')",'primary'))}
@@ -155,10 +158,22 @@ render()
 // Home-screen shortcut /?action=record opens straight into the recorder; drop the flag so a reload does not record again.
 const launch=new URLSearchParams(location.search)
 if(launch.get('action')==='record'){launch.delete('action');history.replaceState(null,'',location.pathname+(String(launch)?'?'+launch:'')+location.hash);permit(record)}
+// A form counts as unsaved when any field differs from what it opened with.
+function unsavedInput(){return !!p.open&&[...p.querySelectorAll('input,textarea,select')].some(e=>e.type==='checkbox'||e.type==='radio'?e.checked!==e.defaultChecked:e.tagName==='SELECT'?e.value!==(([...e.options].find(o=>o.defaultSelected)||e.options[0])?.value??''):e.type!=='file'&&e.value!==e.defaultValue)}
+let updateReloaded=false
+function reloadApp(){location.reload()}
 // Installed app: cache the shell for instant start. Skipped on loopback previews and http.
 if(location.protocol==='https:'&&!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)&&navigator.serviceWorker){
  navigator.serviceWorker.register('/sw.js').catch(()=>{})
  navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='signin')notify('Session expired.',btn('Sign in',"location.assign('/login')"),20000)})
+ // A new version took over: reload once so its code runs now. Never while recording, processing or with unsaved input in a form; offer a Reload button instead.
+ let hadController=!!navigator.serviceWorker.controller
+ navigator.serviceWorker.addEventListener('controllerchange',()=>{
+  if(!hadController){hadController=true;return}
+  if(updateReloaded)return
+  if(active||running||importingFiles||pcTesting||unsavedInput()||Date.now()-Number(sessionStorage.karyaUpdateReload||0)<30000)return notify('Update ready',btn('Reload','reloadApp()'),600000)
+  updateReloaded=true;sessionStorage.karyaUpdateReload=String(Date.now());reloadApp()
+ })
 }
 startPCDiscovery()
 recoverWork()
@@ -168,9 +183,15 @@ if(!demo&&pcLaunch){
 }
 
 // Re-run task detection on one saved transcript (Cloud AI when available). Text only: never re-sends audio. Untouched automatic tasks are rewritten; edited tasks stay.
+// A paused or failed job can be re-analysed (its error is cleared); only work in flight is refused.
 window.reanalyse=id=>{
- const m=db.meetings.find(x=>x.id===id)
- if(!m?.text?.trim()||m.job||m.relay)return notify('This meeting is already being processed.')
- try{writeDb({...db,meetings:db.meetings.map(x=>x.id===id?{...x,job:'text'}:x)})}catch{return notify('Storage full. Export your backup before continuing.')}
- closePop();notify('Re-analysing · '+(m.title||'meeting'));void drain()
+ const m=meet(id)
+ if(!m)return notify('Meeting not found.')
+ if(!m.text?.trim())return notify('No transcript to analyse. Add or attach one first.')
+ if(['audio','sending','text'].includes(m.job))return notify(m.job==='sending'?'This meeting is being transcribed. Try again when it finishes.':'This meeting is already queued for analysis.')
+ if(m.relay==='pending')return notify('This meeting is waiting for your PC (Phone & PC relay).')
+ const where=pcEnabled()?'OpenAI via Codex':cloudAI()?'Cloud AI (Cloudflare Workers AI)':''
+ if(where&&!confirm('Re-analyse this transcript? The transcript text (never audio) is sent to '+where+'. Tasks you edited stay.'))return
+ try{writeDb({...db,meetings:db.meetings.map(x=>x.id===id?{...x,job:'text',error:''}:x)})}catch{return notify('Storage full. Export your backup before continuing.')}
+ closePop();notify('Re-analysing · '+(m.title||'meeting')+(where?' · '+where:''));void drain()
 }

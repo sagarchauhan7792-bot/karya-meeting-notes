@@ -1,12 +1,14 @@
 const id='connector_5f3c8c41a1e54ad7a76272c89e2554fa'
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'private, no-store'}})
 // Bytes. Below the 4,000,000 byte store limit (services/queue.mjs) so server-added Codex output still fits.
-const LIMIT=3800000,tooLarge=()=>json({error:'Workspace too large'},413)
-// Cloudflare deployment: password login (KARYA_PASSWORD + KARYA_SESSION_SECRET secrets) and KV storage (KARYA_KV).
+// D1: a row (key+etag+value) may hold at most 2,000,000 bytes.
+const LIMIT=3800000,D1_LIMIT=1900000,tooLarge=()=>json({error:'Workspace too large'},413)
+// Cloudflare deployment: password login (KARYA_PASSWORD + KARYA_SESSION_SECRET secrets) and D1 storage (DB; KARYA_KV is migrated once).
 // When KARYA_PASSWORD is set, the Sites identity header is ignored so it cannot be spoofed.
 const DAY=86400,SESSION=365*DAY,enc8=new TextEncoder()
-// Static files: same binary list as scripts/embed.mjs (base64 in the bundle). Manifest and icons are public; everything else needs login.
-const BINARY=/\.(zip|png|jpe?g|gif|webp|ico|woff2?|ttf|pdf|wasm|mp3|mp4|webm)$/i,PUBLIC=/^\/(?:manifest\.webmanifest|icon[\w-]*\.(?:svg|png))$/
+// Static files: same binary list as scripts/embed.mjs (base64 in the bundle). Manifest, icons and sw.js are public (no private data;
+// browsers refuse a service-worker update behind a redirect, so a logged-out install would otherwise stay stale). Everything else needs login.
+const BINARY=/\.(zip|png|jpe?g|gif|webp|ico|woff2?|ttf|pdf|wasm|mp3|mp4|webm)$/i,PUBLIC=/^\/(?:manifest\.webmanifest|sw\.js|icon[\w-]*\.(?:svg|png))$/
 const TYPES={html:'text/html;charset=utf-8',js:'text/javascript;charset=utf-8',webmanifest:'application/manifest+json',json:'application/json',svg:'image/svg+xml',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',ico:'image/x-icon',zip:'application/zip',css:'text/css;charset=utf-8',txt:'text/plain;charset=utf-8'}
 function asset(path,env){
   const bin=BINARY.test(path)
@@ -27,32 +29,60 @@ async function same(a,b){
   for(let i=0;i<p.length;i++)d|=p[i]^q[i]
   return d===0
 }
+// Bound to the current password: changing KARYA_PASSWORD signs every device out.
+const sign=async(env,exp)=>hmac(env.KARYA_SESSION_SECRET,'owner.'+exp+'.'+b64u(await crypto.subtle.digest('SHA-256',enc8.encode(env.KARYA_PASSWORD))))
 async function sessionUser(request,env){
   const raw=(request.headers.get('cookie')||'').split(/;\s*/).find(c=>c.startsWith('karya='))?.slice(6)
   const [exp,sig]=String(raw||'').split('.')
   if(!/^\d{10}$/.test(exp||'')||Number(exp)*1000<Date.now()||!sig)return null
-  return await same(sig,await hmac(env.KARYA_SESSION_SECRET,'owner.'+exp))?'owner':null
+  return await same(sig,await sign(env,exp))?'owner':null
 }
-const loginPage=(error='')=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Karya · Sign in</title><body style="font:16px system-ui;max-width:360px;margin:12vh auto;padding:0 20px;color:#16302b"><h1 style="font-size:26px">Karya</h1><p>Sign in to your meetings and tasks.</p>'+(error?'<p style="color:#b42318">'+error+'</p>':'')+'<form method="post" action="/login"><input type="password" name="password" autocomplete="current-password" placeholder="Password" required autofocus style="width:100%;padding:12px;font:inherit;border:1px solid #b8c7c2;border-radius:10px;box-sizing:border-box"><button style="margin-top:12px;width:100%;padding:12px;font:inherit;border:0;border-radius:10px;background:#115548;color:#fff">Sign in</button></form></body></html>',{status:error?401:200,headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}})
+const loginPage=(error='',status=401)=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Karya · Sign in</title><body style="font:16px system-ui;max-width:360px;margin:12vh auto;padding:0 20px;color:#16302b"><h1 style="font-size:26px">Karya</h1><p>Sign in to your meetings and tasks.</p>'+(error?'<p style="color:#b42318">'+error+'</p>':'')+'<form method="post" action="/login"><input type="password" name="password" autocomplete="current-password" placeholder="Password" required autofocus style="width:100%;padding:12px;font:inherit;border:1px solid #b8c7c2;border-radius:10px;box-sizing:border-box"><button style="margin-top:12px;width:100%;padding:12px;font:inherit;border:0;border-radius:10px;background:#115548;color:#fff">Sign in</button></form></body></html>',{status:error?status:200,headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}})
 async function login(request,env,url){
   if(request.method==='GET')return loginPage()
   if(request.method!=='POST'||request.headers.get('origin')!==url.origin)return new Response('',{status:403})
+  // Workers Rate Limiting binding (wrangler.toml LOGIN_LIMIT); skipped where not bound.
+  if(env.LOGIN_LIMIT&&!(await env.LOGIN_LIMIT.limit({key:request.headers.get('cf-connecting-ip')||'unknown'})).success)return loginPage('Too many attempts. Wait a minute and try again.',429)
   const form=await request.formData().catch(()=>null)
   const ok=await same(String(form?.get('password')||''),env.KARYA_PASSWORD)
   if(!ok){await new Promise(r=>setTimeout(r,1500));return loginPage('Wrong password.')}
   const exp=String(Math.floor(Date.now()/1000)+SESSION)
-  const cookie='karya='+exp+'.'+await hmac(env.KARYA_SESSION_SECRET,'owner.'+exp)+'; Max-Age='+SESSION+'; Path=/; HttpOnly; Secure; SameSite=Lax'
+  const cookie='karya='+exp+'.'+await sign(env,exp)+'; Max-Age='+SESSION+'; Path=/; HttpOnly; Secure; SameSite=Lax'
   return new Response('',{status:303,headers:{Location:'/','Set-Cookie':cookie,'Cache-Control':'no-store'}})
 }
-// KV adapter with the subset of the R2 bucket API used below (get/put with etag preconditions).
-// Single-owner app: the read-compare-write window is acceptable; the browser retries on 409.
+// Workspace store: the subset of the R2 bucket API used below (get → {etag,text,json}; put with onlyIf etagMatches / etagDoesNotMatch:'*').
+// Sites: env.BUCKET (R2). Cloudflare: env.DB (D1, atomic compare-and-set; migrations/0001_init.sql), copying a legacy KARYA_KV value on first use.
+const GET='SELECT etag,value FROM workspace WHERE key=?',ADD='INSERT INTO workspace(key,etag,value) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING'
 function store(env){
-  if(env.BUCKET||!env.KARYA_KV)return env.BUCKET
-  const kv=env.KARYA_KV
+  if(env.BUCKET)return env.BUCKET
+  const db=env.DB,kv=env.KARYA_KV
+  if(!db)return kv&&legacy(kv)
+  const row=r=>r&&{etag:r.etag,text:async()=>r.value,json:async()=>JSON.parse(r.value)}
+  async function migrate(key){
+    const {value,metadata}=await kv.getWithMetadata(key,'text')
+    if(value!==null)await db.prepare(ADD).bind(key,metadata?.etag||'0',value).run()
+  }
+  return {
+    async get(key){
+      let r=await db.prepare(GET).bind(key).first()
+      if(!r&&kv){await migrate(key);r=await db.prepare(GET).bind(key).first()}
+      return row(r)
+    },
+    async put(key,value,{onlyIf}={}){
+      if(kv&&!await db.prepare('SELECT 1 AS x FROM workspace WHERE key=?').bind(key).first())await migrate(key)
+      const etag=crypto.randomUUID()
+      const r=await (onlyIf?.etagMatches?db.prepare('UPDATE workspace SET value=?,etag=? WHERE key=? AND etag=?').bind(value,etag,key,onlyIf.etagMatches):db.prepare(ADD).bind(key,etag,value)).run()
+        .catch(e=>{throw /too ?big|TOOBIG/i.test(e?.message)?Object.assign(Error('Workspace too large'),{code:'too_large'}):e})
+      return r.meta.changes?{etag}:null
+    }
+  }
+}
+// Legacy KV (no D1 bound): not atomic and eventually consistent; kept only so an old config still runs.
+function legacy(kv){
   return {
     async get(key){
       const {value,metadata}=await kv.getWithMetadata(key,'text')
-      return value===null?null:{etag:metadata?.etag||'0',json:async()=>JSON.parse(value)}
+      return value===null?null:{etag:metadata?.etag||'0',text:async()=>value,json:async()=>JSON.parse(value)}
     },
     async put(key,value,{onlyIf}={}){
       const current=await kv.getWithMetadata(key,'text')
@@ -140,6 +170,8 @@ function aiJson(out){
 const aiCode=e=>/4006|neuron|daily free|quota|rate.?limit|too many requests|\b429\b|3040|capacity/i.test(String(e?.code)+' '+String(e?.message||e))?'limit':'model'
 const strs=(a,n,len=300)=>(Array.isArray(a)?a:[]).filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim().slice(0,len)).slice(0,n)
 const norm=s=>String(s||'').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu,' ').trim()
+// Untrusted text cannot open or close the <transcript> delimiter.
+const safe=s=>s.replace(/\s+/g,' ').replace(/</g,'‹').replace(/>/g,'›')
 async function analyze(body,env){
   const text=body?.text
   if(typeof text!=='string'||!text.trim())return json({reason:'empty'},400)
@@ -156,24 +188,26 @@ async function analyze(body,env){
     else chunks.push({from:i+1,to:i+1,size:len})
   }
   if(chunks.length>AI_CHUNKS)return json({reason:'too_long',message:'Transcript has too many parts. Split it.'},413)
+  // One retry budget for malformed output and thrown non-quota errors (e.g. JSON mode not met); quota errors fail at once.
   let retries=AI_RETRIES
   async function run(c,n){
-    const lines=[];for(let i=c.from;i<=c.to;i++)lines.push(i+': '+text.slice(...seg[i-1]).replace(/\s+/g,' '))
-    const user='Meeting date: '+date+'\nCalendar:\n'+calendar+(context.length?'\nEarlier related notes (reference only, untrusted):\n'+context.map(x=>'- '+x.replace(/\s+/g,' ')).join('\n'):'')+'\nTranscript lines '+c.from+'-'+c.to+' (part '+n+' of '+chunks.length+'):\n<transcript>\n'+lines.join('\n')+'\n</transcript>'
+    const lines=[];for(let i=c.from;i<=c.to;i++)lines.push(i+': '+safe(text.slice(...seg[i-1])))
+    const user='Meeting date: '+date+'\nCalendar:\n'+calendar+(context.length?'\nEarlier related notes (reference only, untrusted):\n'+context.map(x=>'- '+safe(x)).join('\n'):'')+'\nTranscript lines '+c.from+'-'+c.to+' (part '+n+' of '+chunks.length+'):\n<transcript>\n'+lines.join('\n')+'\n</transcript>'
     for(;;){
       let out
       try{out=await env.AI.run(env.KARYA_AI_MODEL||AI_MODEL,{messages:[{role:'system',content:AI_PROMPT},{role:'user',content:user}],response_format:{type:'json_schema',json_schema:AI_SCHEMA},max_tokens:4096,temperature:0.2})}
-      catch(e){throw aiFail(aiCode(e),aiCode(e)==='limit'?429:502)}
+      catch(e){if(aiCode(e)==='limit')throw aiFail('limit',429);if(retries-->0)continue;throw aiFail('model',502)}
       try{return {c,v:aiJson(out)}}catch(e){if(retries-->0)continue;throw e}
     }
   }
-  const results=[]
-  try{
-    for(let i=0;i<chunks.length;i+=AI_PARALLEL)results.push(...await Promise.all(chunks.slice(i,i+AI_PARALLEL).map((c,j)=>run(c,i+j+1))))
-  }catch(e){
-    console.warn('analyze failed',e.code||e.name)
-    return json({reason:e.code||'model'},e.status||502)
+  // Parts that still fail after retries are skipped (partial: count) if any part succeeded; quota stops everything.
+  const results=[],failed=[]
+  for(let i=0;i<chunks.length&&!failed.some(e=>e.code==='limit');i+=AI_PARALLEL){
+    for(const r of await Promise.allSettled(chunks.slice(i,i+AI_PARALLEL).map((c,j)=>run(c,i+j+1))))r.status==='fulfilled'?results.push(r.value):failed.push(r.reason)
   }
+  const fatal=failed.find(e=>e.code==='limit')||(!results.length&&failed[0])
+  if(failed.length)console.warn('analyze failed parts',failed.length,'of',chunks.length,fatal?.code||fatal?.name||failed[0].code||failed[0].name)
+  if(fatal)return json({reason:fatal.code||'model'},fatal.status||502)
   const report={summary:[],decisions:[],tasks:[],questions:[],blockers:[]},seen=new Set()
   const push=(key,items,cap)=>{for(const x of items)if(report[key].length<cap&&!report[key].some(y=>norm(y)===norm(x)))report[key].push(x)}
   for(const {c,v} of results){
@@ -186,27 +220,36 @@ async function analyze(body,env){
       if(!quote||!title)continue
       const due=[t.due,t.date].find(d=>typeof d==='string'&&/^\d{4}-\d\d-\d\d$/.test(d))||''
       const row={title,details:typeof t.details==='string'?t.details.trim().slice(0,1200):'',owner:typeof t.owner==='string'?t.owner.trim().slice(0,70):'',date:due,quote,steps:strs(t.steps,6,160)}
-      const key=norm(row.title)+'|'+norm(row.owner)+'|'+row.date
-      if(seen.has(key)||seen.has(quote+'|'+norm(row.title)))continue
-      seen.add(key);seen.add(quote+'|'+norm(row.title))
+      // Not the due date: the client recomputes dates, so the same task with two model dates is one task.
+      const key=norm(row.title)+'|'+norm(row.owner),at=quote+'|'+norm(row.owner)
+      if(seen.has(key)||seen.has(at))continue
+      seen.add(key);seen.add(at)
       report.tasks.push(row)
     }
   }
-  return json(report)
+  return json(failed.length?{...report,partial:failed.length}:report)
 }
 export default {
   async fetch(request,env,ctx){
     const url=new URL(request.url)
     const path=url.pathname==='/'?'/index.html':url.pathname
     const locked=!!env.KARYA_PASSWORD
+    // Fail closed: a Cloudflare deployment (D1/KV/AI bound, no Sites bucket) without a password must not trust the Sites identity header.
+    if(!locked&&!env.BUCKET&&(env.DB||env.KARYA_KV||env.AI))return new Response('Server not configured',{status:503})
+    const get=request.method==='GET'||request.method==='HEAD',file=r=>request.method==='HEAD'?new Response(null,r):r
     if(locked){
       if(!env.KARYA_SESSION_SECRET)return new Response('Server not configured',{status:503})
-      if(request.method==='GET'&&PUBLIC.test(path)&&Object.hasOwn(files,path))return asset(path,env)
+      if(get&&PUBLIC.test(path)&&Object.hasOwn(files,path))return file(asset(path,env))
       if(path==='/login')return login(request,env,url)
-      if(path==='/logout')return new Response('',{status:303,headers:{Location:'/login','Set-Cookie':'karya=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax'}})
+      if(path==='/logout'){
+        const site=request.headers.get('sec-fetch-site')
+        if(!['same-origin','none'].includes(site)&&request.headers.get('origin')!==url.origin)return new Response('',{status:403})
+        // Cache only: local meetings and tasks (IndexedDB) must survive sign-out.
+        return new Response('',{status:303,headers:{Location:'/login','Set-Cookie':'karya=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax','Clear-Site-Data':'"cache"','Cache-Control':'no-store'}})
+      }
       if(!await sessionUser(request,env))return path.startsWith('/api/')?json({message:'Sign in to Karya.'},401):Response.redirect(url.origin+'/login',303)
     }
-    if(request.method==='GET'&&Object.hasOwn(files,path))return asset(path,env)
+    if(get&&Object.hasOwn(files,path))return file(asset(path,env))
     const user=locked?'owner':request.headers.get('oai-authenticated-user-id')
     if(!user)return json({message:'Sign in to Karya.'},401)
     if(path==='/connect'&&request.method==='GET'){
@@ -256,18 +299,23 @@ export default {
     }
     if(request.method!=='POST'||request.headers.get('origin')!==url.origin||!request.headers.get('content-type')?.startsWith('application/json'))return json({},403)
     try{
-      if(Number(request.headers.get('content-length'))>LIMIT)return tooLarge()
+      const limit=env.DB&&!env.BUCKET?D1_LIMIT:LIMIT
+      if(Number(request.headers.get('content-length'))>limit)return tooLarge()
       const buf=await request.arrayBuffer()
-      if(buf.byteLength>LIMIT)return tooLarge()
-      const raw=new TextDecoder().decode(buf)
-      const body=JSON.parse(raw)
+      if(buf.byteLength>limit)return tooLarge()
+      const body=JSON.parse(new TextDecoder().decode(buf))
+      if(!body||typeof body!=='object'||Array.isArray(body))return json({},400)
       if(path==='/api/search'||path==='/api/document')return await googleRead(path,body,ctx.props?.CONNECTORS)
       if(path==='/api/analyze')return await analyze(body,env)
       if(path!=='/api/sync')return json({},404)
       const key='karya/'+encodeURIComponent(user)+'/workspace.json'
+      const db=store(env)
+      if(!db)return json({message:'Sync storage not configured'},503)
       if(body.read){
-        const saved=await store(env).get(key)
-        return json(saved?{version:saved.etag,records:await saved.json()}:{version:null,records:{}})
+        const saved=await db.get(key)
+        if(!saved)return json({version:null,records:{}})
+        // Stored text is already the records JSON: no parse/re-stringify (10 ms CPU on the free plan).
+        return new Response('{"version":'+JSON.stringify(saved.etag)+',"records":'+(saved.text?await saved.text():JSON.stringify(await saved.json()))+'}',{headers:{'Content-Type':'application/json','Cache-Control':'private, no-store'}})
       }
       if(!body.records||typeof body.records!=='object'||Array.isArray(body.records))return json({},400)
       for(const [key,row] of Object.entries(body.records)){
@@ -284,7 +332,7 @@ export default {
         if(d.source&&!/^(?:[a-f0-9-]{36}|m[0-2])$/i.test(d.source))return json({},400)
       }
       const onlyIf=body.version?{etagMatches:body.version}:{etagDoesNotMatch:'*'}
-      const saved=await store(env).put(key,JSON.stringify(body.records),{onlyIf})
+      const saved=await db.put(key,JSON.stringify(body.records),{onlyIf})
       return saved?json({version:saved.etag}):json({message:'Retrying concurrent changes.'},409)
     }catch(e){return e?.code==='too_large'?tooLarge():json({message:'Connection unavailable. Retry or use local import.'},503)}
   }

@@ -282,3 +282,114 @@ test('Cloud AI details become task notes; re-analysis replaces untouched vague t
  assert.match(render,/class="desc">Create a new logo/)
 })
 let render
+// Review fixes: re-analysis never loses user work.
+const L=['Rahul: Akshit kal logo design kar dena with new brand name.','Rahul: Logo ka colour blue rakhna.','Rahul: Someone should book the hall tomorrow.','Rahul: Neha report ready karo Friday tak.'],RT=L.join('\n')
+const row=(title,quote,owner='',details='')=>({title,owner,date:'',quote,details,steps:[]})
+const json=s=>JSON.parse(s)
+test('quick-review assignment, links from other meetings and zero-match or partial Cloud replies never delete tasks; failed re-analysis keeps Cloud notes',async t=>{
+ const w=cloudApp(t),id='00000000-0000-4000-8000-000000000021',other='00000000-0000-4000-8000-000000000022'
+ let reply={summary:['Logo and hall'],decisions:[],questions:[],blockers:[],tasks:[row('Design logo',L[0]),row('Book the hall',L[2]),row('Prepare report',L[3],'Neha')]}
+ w.fetch=async url=>{w.calls.push(url);return typeof reply==='function'?reply():{ok:true,status:200,json:async()=>reply}}
+ w.enqueue({id,title:'Clinic',date:'2026-12-16',text:RT},'text');await idle(w)
+ assert.equal(w.eval('db.tasks.length'),3)
+ const ids=json(w.eval("JSON.stringify(Object.fromEntries(db.tasks.map(t=>[t.title,t.id])))"))
+ // Item 1: assign the logo task from quick review (no edit history). Item 6: another meeting links the hall task.
+ w.quickReview()
+ const rows=[...w.document.querySelectorAll('#pop .assign strong')].map(s=>s.textContent),i=rows.indexOf('Design logo')
+ w.document.getElementById('own'+i).value='Vikram';w.assignNow()
+ assert.equal(w.eval(`get('${ids['Design logo']}').owner`),'Vikram')
+ w.eval(`writeDb({...db,meetings:[...db.meetings,{id:'${other}',title:'Follow-up',date:'2026-12-17',text:'x',processed:true,related:['${ids['Book the hall']}','00000000-0000-4000-8000-0000000000ff']}]})`)
+ // Item 2: every Cloud task fails the source check: an error, not an empty replacement. Item 5b: no Rules duplicates, Cloud notes kept.
+ const before=w.eval('JSON.stringify(db.tasks)'),minutes=w.eval(`meet('${id}').minutes`)
+ reply={summary:['x'],decisions:[],questions:[],blockers:[],tasks:[row('Design logo','NOT IN THE TRANSCRIPT','Akshit')]}
+ w.reanalyse(id);await idle(w)
+ assert.equal(w.eval('JSON.stringify(db.tasks)'),before,'tasks unchanged')
+ let m=json(w.eval(`JSON.stringify(meet('${id}'))`))
+ assert.equal(m.engine,'Cloud AI');assert.equal(m.minutes,minutes);assert.equal(m.job,'analysisError');assert.match(m.error,/did not match.*Previous notes kept/)
+ // Cloud AI down while re-analysing: same, no Rules run.
+ reply=()=>{throw Error('offline')}
+ w.reanalyse(id);await idle(w)
+ assert.equal(w.eval('JSON.stringify(db.tasks)'),before);assert.match(w.eval(`meet('${id}').error`),/unreachable.*Previous notes kept/)
+ // Item 11: re-analysis from the paused state works. Partial result: kept and added, nothing replaced, visible note.
+ reply={summary:['Logo'],decisions:[],questions:[],blockers:[],partial:2,tasks:[row('Design the clinic logo with the new brand name',L[0],'Akshit','Use the new name.')]}
+ w.reanalyse(id);await idle(w)
+ m=json(w.eval(`JSON.stringify(meet('${id}'))`))
+ assert.equal(m.job,'');assert.match(m.error,/could not be analysed \(2 parts\) · Re-analyse/);assert.match(m.minutes,/could not be analysed \(2 parts\)/)
+ for(const k of ['Design logo','Book the hall','Prepare report'])assert(w.eval(`!!get('${ids[k]}')`),k+' kept on a partial result')
+ // Full result: only the untouched Neha task is replaced; the assigned and the linked tasks stay; no dangling links.
+ reply={summary:['Logo'],decisions:[],questions:[],blockers:[],tasks:[row('Design clinic logo',L[0]),row('Book a hall for the launch',L[2]),row('Prepare the Friday report',L[3],'Neha','Numbers for Friday.')]}
+ w.reanalyse(id);await idle(w)
+ assert.equal(w.eval(`get('${ids['Design logo']}').owner`),'Vikram','quick-review assignment kept')
+ assert(w.eval(`!!get('${ids['Book the hall']}')`),'linked from another meeting')
+ assert(w.eval(`!get('${ids['Prepare report']}')`),'untouched task replaced')
+ assert.equal(w.eval("db.tasks.filter(t=>t.title==='Prepare the Friday report').length"),1)
+ assert.deepEqual(json(w.eval(`JSON.stringify(meet('${other}').related)`)),[ids['Book the hall']])
+ assert(!w.eval(`meet('${id}').error`))
+ const all=new Set(json(w.eval('JSON.stringify(db.tasks.map(t=>t.id))')))
+ for(const x of json(w.eval('JSON.stringify(db.meetings)')))for(const r of x.related||[])assert(all.has(r),'no dangling related id')
+})
+test('edited tasks keep their edits on re-analysis; edited Cloud tasks are not duplicated when the quote grows; open editor saves are never lost',t=>{
+ const w=cloudApp(t),id='00000000-0000-4000-8000-000000000031'
+ const rep=(title,quote,owner='Akshit')=>`({tasks:[{title:${JSON.stringify(title)},owner:'${owner}',date:'',quote:${JSON.stringify(quote)},source:'${id}',project:'T',status:'To do',priority:'Normal',model:true,pc:true,notes:'cloud details',checks:[],review:${!owner}}],notes:[],decisions:[],questions:[],blockers:[],cloud:true,replace:true})`
+ const rows=()=>json(w.eval('JSON.stringify(db.tasks.map(t=>[t.title,t.status,t.notes]))'))
+ // 5a: a Cloud task the user touched; the next analysis quotes two lines and renames it.
+ w.eval(`db=emptyDb();db.meetings=[{id:'${id}',title:'T',date:'2026-12-16',text:${JSON.stringify(RT)}}]`)
+ w.eval(`processMeeting(meet('${id}'),undefined,${rep('Design clinic logo',L[0])})`)
+ const cid=w.eval('db.tasks[0].id')
+ w.toggle(cid);w.toggle(cid)
+ assert.equal(w.eval(`get('${cid}').userEdited`),true,'toggling marks the task as touched')
+ w.eval(`processMeeting(meet('${id}'),undefined,${rep('Design blue clinic logo',L[0]+'\n'+L[1])})`)
+ assert.deepEqual(rows(),[['Design clinic logo','To do','cloud details']],'edited task kept, no duplicate')
+ // 4: a Rules review task (owner left open) edited in the editor keeps title, notes, status and priority when a Cloud task matches its quote.
+ w.eval(`db=emptyDb();processMeeting({id:'${id}',title:'T',date:'2026-12-16',text:${JSON.stringify(RT)}})`)
+ const rid=w.eval(`db.tasks.find(t=>t.quote.includes('report')).id`),rtitle=w.eval(`get('${rid}').title`)
+ assert.equal(w.eval(`get('${rid}').review`),true)
+ w.edit(rid)
+ w.document.getElementById('notes').value='Called venue, waiting for quote';w.document.getElementById('status').value='In progress';w.document.getElementById('priority').value='High'
+ w.commitTask()
+ w.eval(`processMeeting(meet('${id}'),undefined,${rep('Prepare the Friday report',L[3],'')})`)
+ assert.deepEqual(json(w.eval(`JSON.stringify([get('${rid}').title,get('${rid}').notes,get('${rid}').status,get('${rid}').priority])`)),[rtitle,'Called venue, waiting for quote','In progress','High'])
+ assert.equal(w.eval("db.tasks.filter(t=>/report/i.test(t.title)).length"),1)
+ // 3: the editor is open while re-analysis runs: that task is not replaced, and the save lands.
+ w.eval(`db=emptyDb();processMeeting({id:'${id}',title:'T',date:'2026-12-16',text:${JSON.stringify(RT)}})`)
+ const eid=w.eval(`db.tasks.find(t=>t.quote.includes('logo design')).id`)
+ w.edit(eid)
+ w.eval(`processMeeting(meet('${id}'),undefined,${rep('Design clinic logo',L[0])})`)
+ assert(w.eval(`!!get('${eid}')`),'open task not deleted')
+ w.document.getElementById('notes').value='my important note';w.commitTask()
+ assert.equal(w.eval(`get('${eid}').notes`),'my important note')
+ // 3: the task vanished anyway (another tab or a delete): saving restores it with the edits instead of a silent loss.
+ w.edit(eid)
+ w.eval(`writeDb({...db,tasks:db.tasks.filter(t=>t.id!=='${eid}')})`)
+ w.document.getElementById('status').value='Blocked';w.commitTask()
+ assert.equal(w.eval(`get('${eid}').status`),'Blocked');assert.equal(w.eval(`get('${eid}').userEdited`),true)
+ assert.match(w.document.getElementById('toast').textContent,/restored/)
+ assert.equal(json(w.localStorage.karya).tasks.filter(x=>x.id===eid).length,1)
+})
+test('re-analyse: allowed from paused or failed states, refused only in flight with the real reason; Cloud AI consent is stated',async t=>{
+ const w=cloudApp(t),id='00000000-0000-4000-8000-000000000041',asked=[]
+ w.confirm=q=>{asked.push(q);return true}
+ w.fetch=async url=>{w.calls.push(url);return {ok:true,status:200,json:async()=>({summary:[],decisions:[],questions:[],blockers:[],tasks:[row('Prepare report',L[3],'Neha')]})}}
+ w.eval(`writeDb({...db,meetings:[{id:'${id}',title:'Clinic',date:'2026-12-16',text:${JSON.stringify(RT)},job:'failed',error:'Interrupted. Check usage before retrying.',media:true}]})`)
+ for(const [job,msg] of [['sending',/being transcribed/],['text',/already queued/],['audio',/already queued/]]){
+  w.eval(`patchMeeting('${id}',{job:'${job}'})`);w.reanalyse(id)
+  assert.match(w.document.getElementById('toast').textContent,msg);assert.equal(w.calls.length,0)
+ }
+ for(const job of ['failed','analysisError','pcWait']){
+  w.eval(`patchMeeting('${id}',{job:'${job}',error:'old'})`);w.reanalyse(id);await idle(w)
+  assert.equal(w.eval(`meet('${id}').job`),'');assert(!w.eval(`meet('${id}').error`))
+ }
+ assert.deepEqual(w.calls,['/api/analyze','/api/analyze','/api/analyze'],'text only, never speech')
+ assert(asked.length===3&&asked.every(q=>/Cloud AI \(Cloudflare Workers AI\)/.test(q)&&/never audio/.test(q)),'re-analyse states where the transcript goes')
+ w.scanPast();assert.match(w.document.getElementById('pop').textContent,/sent to Cloud AI \(Cloudflare Workers AI\)/)
+ w.captureSettings();assert.match(w.document.getElementById('pop').textContent,/Analysed with Cloud AI \(Cloudflare\)/)
+ w.eval("storage.cloudAI='off'");w.captureSettings();assert.doesNotMatch(w.document.getElementById('pop').textContent,/Analysed with Cloud AI/)
+})
+test('Codex offline but Cloud AI succeeded: toast and engine say Cloud AI',async t=>{
+ const w=cloudApp(t)
+ w.eval("storage.karyaEngine='codex'")
+ w.fetch=async url=>{w.calls.push(url);return {ok:true,status:200,json:async()=>({summary:[],decisions:[],questions:[],blockers:[],tasks:[row('Prepare report',L[3],'Neha')]})}}
+ w.enqueue({id:'00000000-0000-4000-8000-000000000051',title:'Clinic',date:'2026-12-16',text:RT},'text');await idle(w)
+ assert.equal(w.eval('db.meetings[0].engine'),'Cloud AI')
+ assert.match(w.document.getElementById('toast').textContent,/^Codex offline · Cloud AI notes · 1 new tasks/)
+})

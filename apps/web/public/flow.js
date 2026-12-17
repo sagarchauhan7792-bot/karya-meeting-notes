@@ -71,6 +71,7 @@ function autoExtract(m,source,people){
   }
   return {tasks,decisions,questions,blockers,notes}
 }
+const partialNote=n=>'Part of the transcript could not be analysed ('+n+' part'+(n===1?'':'s')+') · Re-analyse to complete.'
 function makeMinutes(m,report,added,duplicateCount){
   const lines=['Meeting · '+m.date]
   const section=(label,items)=>{
@@ -82,6 +83,7 @@ function makeMinutes(m,report,added,duplicateCount){
   section('Waiting on',report.blockers)
   section('Open questions',report.questions)
   if(duplicateCount)lines.push('',duplicateCount+' repeated item(s) skipped.')
+  if(report.partial)lines.push('',partialNote(report.partial))
   return lines.join('\n')
 }
 function canonicalOwner(t){
@@ -106,39 +108,62 @@ function sameQuote(a,b){
   a=normalizeTask(a);b=normalizeTask(b)
   return !!a&&!!b&&(a===b||a.length>=12&&b.includes(a)||b.length>=12&&a.includes(b))
 }
+// The automatic values a task was created with. Any user change (edit, assignment, completion) makes it "touched": never rewritten or removed by re-analysis.
+const autoSnap=t=>({title:t.title||'',owner:t.owner||'',date:t.date||'',review:!!t.review})
+function pristine(t){
+  const a=t.auto
+  return !!t.automatic&&!t.sample&&!t.userEdited&&t.status==='To do'&&!t.history?.length&&(!t.notes||t.notes===t.autoNotes)&&(!a||a.title===(t.title||'')&&a.owner===(t.owner||'')&&a.date===(t.date||'')&&a.review===!!t.review)
+}
 function processMeeting(m,source=m.text,report=autoExtract(m,source,knownPeople())){
   const added=[]
   const related=[]
-  // A full Cloud AI report replaces this meeting's untouched automatic tasks (never edited, still To do) instead of piling up next to them.
-  const untouched=t=>t.source===m.id&&t.automatic&&!t.sample&&t.status==='To do'&&!t.history?.length&&(!t.notes||t.notes===t.autoNotes)
-  const all=(report.replace?db.tasks.filter(t=>!untouched(t)):db.tasks).map(t=>{
+  // A full Cloud AI report replaces this meeting's untouched automatic tasks instead of piling up next to them.
+  // Kept: tasks linked from another meeting, the task open in the editor, and older tasks without a snapshot that carry an owner (maybe assigned by hand) unless the new report covers the same quote; that task then inherits the owner.
+  const elsewhere=new Set(db.meetings.filter(x=>x.id!==m.id).flatMap(x=>x.related||[]))
+  const open=id=>typeof editing==='function'&&!!editing('task',id)
+  const legacy=t=>!t.auto&&!!t.owner&&!t.review,covers=t=>report.tasks.find(n=>sameQuote(n.quote,t.quote))
+  const untouched=t=>t.source===m.id&&pristine(t)&&!elsewhere.has(t.id)&&!open(t.id)&&(!legacy(t)||!!covers(t))
+  const gone=new Set(report.replace?db.tasks.filter(untouched):[])
+  for(const t of gone)if(legacy(t)){const n=covers(t);if(!n.owner){n.owner=t.owner;n.date ||= t.date||'';n.review=false}}
+  const all=db.tasks.filter(t=>!gone.has(t)).map(t=>{
     if(t.pc||t.suggested||!t.review||!t.automatic||t.source!==m.id)return t
     const owner=canonicalOwner(t)
-    return owner?{...t,owner,review:false}:t
+    return owner?{...t,owner,review:false,...(t.auto&&pristine(t)?{auto:{...t.auto,owner,review:false}}:{})}:t
   })
   const prior=all.filter(t=>!t.sample)
+  const quoteMatch=(old,t)=>t.model&&old.model&&!added.includes(old)?sameQuote(old.quote,t.quote):normalizeTask(old.quote)===normalizeTask(t.quote)
+  const was=(old,k,v)=>[old[k],old.auto?.[k]].some(x=>x!=null&&normalizeTask(x)===normalizeTask(v))
   for(const t of report.tasks){
     if(!t.pc)t.owner=canonicalOwner(t)
     const existing=prior.find(old=>old.source===m.id&&(t.model?sameQuote(old.quote,t.quote):normalizeTask(old.quote)===normalizeTask(t.quote))&&!old.model&&old.automatic)
     if(existing&&t.model){
-      if(existing.review||!existing.history&&!existing.notes&&existing.status==='To do'){
-        const updated={...existing,...t,owner:existing.owner||t.owner,review:!(existing.owner||t.owner),checks:existing.checks?.length?existing.checks:t.checks}
-        all[all.indexOf(existing)]=updated
-        prior[prior.indexOf(existing)]=updated
-      }
+      // Untouched: take the model's version. Changed by the user: keep every edit, only fill an empty owner or date.
+      const owner=existing.owner||t.owner||''
+      let updated
+      if(pristine(existing)){
+        updated={...existing,...t,owner,review:!owner,checks:existing.checks?.length?existing.checks:t.checks}
+        updated.notes=updated.notes||'';updated.autoNotes=updated.notes;updated.auto=autoSnap(updated)
+      }else updated={...existing,owner,date:existing.date||t.date||'',review:!!existing.review&&!owner}
+      all[all.indexOf(existing)]=updated
+      prior[prior.indexOf(existing)]=updated
       related.push(existing.id);continue
     }
+    // A model task matches an earlier model task by overlapping quote (the model may pick a different end line) and its current or original title/owner.
     const match=[...prior,...added].find(old=>
-      old.source===m.id&&normalizeTask(old.quote)===normalizeTask(t.quote)&&(!t.model||normalizeTask(old.title)===normalizeTask(t.title)||old.model&&normalizeTask(old.owner)===normalizeTask(t.owner))||
+      old.source===m.id&&quoteMatch(old,t)&&(!t.model||was(old,'title',t.title)||old.model&&was(old,'owner',t.owner))||
       old.status!=='Done'&&normalizeTask(old.title)===normalizeTask(t.title)&&
       normalizeTask(old.owner)===normalizeTask(t.owner)&&old.date===t.date)
     if(match){related.push(match.id);continue}
     const item={...t,id:uid(),automatic:true,review:!t.owner||!!t.suggested,notes:t.notes||'',autoNotes:t.notes||'',checks:t.uncertain?[]:t.checks||[]}
+    item.auto=autoSnap(item)
     added.push(item)
   }
   const linked=prior.filter(item=>item.source===m.id||related.includes(item.id))
+  const tasks=[...added,...all],ids=new Set(tasks.map(t=>t.id))
   const saved={...m,needsSpeech:false,analysisVersion:8,minutes:makeMinutes(m,report,[...added,...linked],related.length),related:[...new Set(related)],processed:true}
-  const updated={...db,meetings:[saved,...db.meetings.filter(x=>x.id!==m.id)],tasks:[...added,...all]}
+  // No meeting keeps a link to a task that no longer exists.
+  const meetings=[saved,...db.meetings.filter(x=>x.id!==m.id)].map(x=>x.related?.some(id=>!ids.has(id))?{...x,related:x.related.filter(id=>ids.has(id))}:x)
+  const updated={...db,meetings,tasks}
   storage.karya=JSON.stringify(updated)
   db=updated
   return {saved,added}
@@ -263,14 +288,16 @@ async function drainQueue(){
         // Cloud AI failure never loses the meeting or re-runs speech: Rules notes are saved and Retry re-analyses the text.
         if(!pc&&cloudAI())try{report=await cloudReport(m)}catch(err){cloudNote=err.message}
         const cloud=!!report?.cloud,local=!pc&&!cloud
+        // Re-analysing a meeting Cloud AI or Codex already analysed: if the model is unavailable, keep its tasks and notes (Rules would add one-line duplicates). Retry re-sends text only.
+        if(local&&(cloudNote||fallback)&&['Cloud AI','Codex CLI'].includes(meet(id)?.engine))throw Error(((cloudNote||'Codex offline.')+' Previous notes kept · Retry to analyse again.').slice(0,160))
         if(local)report=autoExtract(m,m.text,knownPeople())
         if(!pc&&m.analysis?.tasks)for(const item of parse(m).tasks){
           if(item.quote&&!report.tasks.some(t=>normalizeTask(t.quote)===normalizeTask(item.quote)))report.tasks.push(item)
         }
         const ai=local&&await enrichReport(m,report)
         if(meet(id)?.job!=='text')continue
-        const result=processMeeting({...m,relay:undefined,engine:pc?'Codex CLI':cloud?'Cloud AI':fallback?(ai?'Browser AI · Codex offline':'Rules · Codex offline'):ai?'Browser AI + rules':'Rules',job:'',error:cloudNote?(cloudNote+' Basic Rules notes saved · Retry to analyse with Cloud AI.').slice(0,160):''},m.text,report)
-        notify((fallback?'Codex offline · Browser notes · ':cloudNote?'Cloud AI unavailable · Rules notes · ':'Notes saved · ')+result.added.length+' new tasks')
+        const result=processMeeting({...m,relay:undefined,engine:pc?'Codex CLI':cloud?'Cloud AI':fallback?(ai?'Browser AI · Codex offline':'Rules · Codex offline'):ai?'Browser AI + rules':'Rules',job:'',error:cloudNote?(cloudNote+' Basic Rules notes saved · Retry to analyse with Cloud AI.').slice(0,160):report.partial?partialNote(report.partial):''},m.text,report)
+        notify((fallback?(cloud?'Codex offline · Cloud AI notes · ':'Codex offline · Browser notes · '):cloudNote?'Cloud AI unavailable · Rules notes · ':report.partial?'Partly analysed · ':'Notes saved · ')+result.added.length+' new tasks')
       }catch(e){
         if(meet(id)){
           try{patchMeeting(id,{job:m.job==='audio'?'failed':e.waitPC?'pcWait':'analysisError',error:String(e.message).slice(0,160)})}
@@ -288,7 +315,7 @@ function queuePanel(){
 }
 function captureSettings(){
   if(demo)return exitDemo()
-  modal('Recording settings','<p>When automatic transcription is on, new recordings and audio imports go through your private site to ElevenLabs. Credits apply. Only record and share with permission. </p>'+btn('Phone & PC','relayView()','btn')+btn('Codex CLI · '+(pcEnabled()?'On':'Setup'),'pcMenu()','btn')+(document.querySelector('meta[name="karya-ai"]')&&!demo?btn('Cloud AI · '+(cloudAI()?'On':'Off'),'toggleCloudAI()','btn'):'')+sel('mode','New audio',['Hindi / Hinglish','Detect language','Save audio only'],storage.captureMode||'Hindi / Hinglish')+field('names','Team aliases (optional)',storage.teamList||'')+'<small>Akshit=अक्षित, HR=एचआर</small>'+wrap(btn('Save','applyCapture()','primary')))
+  modal('Recording settings','<p>When automatic transcription is on, new recordings and audio imports go through your private site to ElevenLabs. Credits apply. Only record and share with permission. </p>'+btn('Phone & PC','relayView()','btn')+btn('Codex CLI · '+(pcEnabled()?'On':'Setup'),'pcMenu()','btn')+(document.querySelector('meta[name="karya-ai"]')&&!demo?btn('Cloud AI · '+(cloudAI()?'On':'Off'),'toggleCloudAI()','btn')+'<p id=cloudNote><small>'+(cloudAI()?'Analysed with Cloud AI (Cloudflare) · Transcript text, never audio, goes to Cloudflare Workers AI for notes and tasks.':'Cloud AI off · Transcripts stay out of Cloudflare Workers AI.')+'</small></p>':'')+sel('mode','New audio',['Hindi / Hinglish','Detect language','Save audio only'],storage.captureMode||'Hindi / Hinglish')+field('names','Team aliases (optional)',storage.teamList||'')+'<small>Akshit=अक्षित, HR=एचआर</small>'+wrap(btn('Save','applyCapture()','primary')))
   window.applyCapture=()=>{const names=val('names');if(names.length>4000)return notify('Keep team aliases under 4,000 characters.');storage.captureMode=val('mode');if(names!==(storage.teamList||'')){storage.teamList=names;storage.teamListAt=String(Date.now())}closePop();render()}
 }
 function exitDemo(){location.assign('/')}

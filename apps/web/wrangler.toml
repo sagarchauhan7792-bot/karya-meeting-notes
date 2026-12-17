@@ -9,9 +9,24 @@ workers_dev = true
 [build]
 command = "node scripts/embed.mjs"
 
+# Synced workspace (strongly consistent, atomic compare-and-set). Schema: migrations/0001_init.sql
+#   npx wrangler d1 migrations apply karya-db --remote
+[[d1_databases]]
+binding = "DB"
+database_name = "karya-db"
+database_id = "0512c580-f29c-4624-85b8-ed412b4073ad"
+migrations_dir = "migrations"
+
+# Legacy store, read once per user to migrate the workspace into D1. Remove after migration.
 [[kv_namespaces]]
 binding = "KARYA_KV"
 id = "b1a9e63ef963481293fb233f09ae50b8"
+
+# Login brute-force limit: 10 POST /login per minute per IP.
+[[ratelimits]]
+name = "LOGIN_LIMIT"
+namespace_id = "1001"
+simple = { limit = 10, period = 60 }
 
 # Workers AI for POST /api/analyze (Cloud AI engine). Free: 10,000 neurons/day; see docs/CLOUDFLARE.md.
 # Optional: [vars] KARYA_AI_MODEL = "<model id>" overrides the default model in worker/api.js.

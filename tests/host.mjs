@@ -18,8 +18,12 @@ test('private cloud host protects routes and supports workspace sync',async t=>{
   });req.on('error',reject);req.end(body)
  })
  assert.equal((await call('/',null,'wrong')).status,403)
- assert.match((await call('/')).text,/hosted.js/)
- assert.match((await call('/')).text,/<script src="accept\.js\?v=10"><\/script><script src="pc\.js/)
+ // Every script, injected hosted.js included, carries the same content-hash ?v= as the service worker VERSION.
+ const page=(await call('/')).text,build=page.match(/<script src="accept\.js\?v=([0-9a-f]{12})"><\/script><script src="pc\.js/)?.[1]
+ assert(build,'hashed ?v= on scripts')
+ assert.match(page,new RegExp('<script src="hosted\\.js\\?v='+build+'"></script><script src="flow\\.js\\?v='+build+'">'))
+ assert.equal(new Set([...page.matchAll(/\?v=(\w+)"/g)].map(m=>m[1])).size,1)
+ assert.match((await call('/sw.js')).text,new RegExp("VERSION='"+build+"'"))
  assert.match((await call('/accept.js')).text,/KaryaAccept/)
  assert.equal((await call('/api/sync',JSON.stringify({records:{},version:null}))).status,200)
  assert(JSON.parse((await call('/api/sync','{"read":true}')).text).version)
