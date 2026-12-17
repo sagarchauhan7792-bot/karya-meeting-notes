@@ -1,0 +1,17 @@
+# Cloudflare Workers deployment (free plan). Deploy from apps/web with: npx wrangler deploy
+# Secrets (never commit): ELEVENLABS_API_KEY, KARYA_PASSWORD, KARYA_SESSION_SECRET
+#   npx wrangler secret put <NAME>
+name = "karya"
+main = "worker/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[build]
+command = "node scripts/embed.mjs"
+
+[[kv_namespaces]]
+binding = "KARYA_KV"
+id = "b1a9e63ef963481293fb233f09ae50b8"
+
+[observability]
+enabled = true

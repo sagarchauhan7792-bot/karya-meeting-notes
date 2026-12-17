@@ -68,3 +68,33 @@ test('roster settings record is validated',async()=>{
  const elsewhere=await call('/api/sync',JSON.stringify({records:{'00000000-0000-4000-8000-000000000000':{group:'settings',data:{id:'roster',teamList:''}}}}),{},config)
  assert.equal(elsewhere.status,400)
 })
+test('cloudflare mode: password login, spoofed Sites header ignored, KV-backed sync',async()=>{
+ const data=new Map()
+ const kv={async getWithMetadata(k){const v=data.get(k);return v?{value:v.value,metadata:v.metadata}:{value:null,metadata:null}},async put(k,value,{metadata}){data.set(k,{value,metadata})}}
+ const cloud={ELEVENLABS_API_KEY:'fixture-only',KARYA_PASSWORD:'correct horse battery',KARYA_SESSION_SECRET:'fixture-secret',KARYA_KV:kv}
+ // The Sites identity header must not grant access when a password is configured.
+ assert.equal((await call('/api/sync','{"read":true}',{},cloud)).status,401)
+ const page=await worker.fetch(new Request(origin+'/'),cloud,{})
+ assert.equal(page.status,303);assert.equal(page.headers.get('location'),origin+'/login')
+ const form=p=>worker.fetch(new Request(origin+'/login',{method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded'},body:'password='+encodeURIComponent(p)}),cloud,{})
+ assert.equal((await worker.fetch(new Request(origin+'/login',{method:'POST',headers:{origin:'https://evil.example','content-type':'application/x-www-form-urlencoded'},body:'password=x'}),cloud,{})).status,403)
+ assert.equal((await form('wrong')).status,401)
+ const ok=await form('correct horse battery')
+ assert.equal(ok.status,303)
+ const cookie=ok.headers.get('set-cookie').split(';')[0]
+ assert.match(ok.headers.get('set-cookie'),/HttpOnly; Secure; SameSite=Lax/)
+ const tampered=cookie.replace(/\.(.)/,(m,c)=>'.'+(c==='A'?'B':'A'))
+ assert.equal((await call('/api/sync','{"read":true}',{cookie:tampered},cloud)).status,401)
+ const empty=await (await call('/api/sync','{"read":true}',{cookie},cloud)).json()
+ assert.deepEqual(empty,{version:null,records:{}})
+ const id='11111111-2222-4333-8444-555555555555'
+ const records={[id]:{group:'tasks',data:{id,title:'Send draft',status:'To do',priority:'Normal'}}}
+ const first=await (await call('/api/sync',JSON.stringify({records}),{cookie},cloud)).json()
+ assert.ok(first.version)
+ // A stale version is rejected, the current one accepted.
+ assert.equal((await call('/api/sync',JSON.stringify({records}),{cookie},cloud)).status,409)
+ assert.equal((await call('/api/sync',JSON.stringify({records,version:first.version}),{cookie},cloud)).status,200)
+ const read=await (await call('/api/sync','{"read":true}',{cookie},cloud)).json()
+ assert.equal(read.records[id].data.title,'Send draft')
+ assert.equal((await worker.fetch(new Request(origin+'/logout'),cloud,{})).headers.get('set-cookie').includes('Max-Age=0'),true)
+})

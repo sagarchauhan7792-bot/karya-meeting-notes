@@ -8,6 +8,10 @@ Use Node.js 24 LTS. Run Start-Karya.cmd (it opens the browser at the address the
 
 For the test suite run npm ci followed by npm test. To build the embedded web assets run npm run build:web. Android build instructions are in docs/ANDROID.md.
 
+## Free cloud (Cloudflare)
+
+To run everything in the cloud without a local server, deploy the worker to Cloudflare's free plan with password login, KV sync and ElevenLabs speech. See docs/CLOUDFLARE.md.
+
 ## Portable Codex mode
 
 Close the basic server first. Use the root Start-with-Codex.cmd on Windows. Alternatively from a terminal use the following commands in order.
