@@ -55,7 +55,7 @@ function scanPast(){
  if(demo)return notify('Sample meetings have already been processed.')
  const rows=db.meetings.filter(m=>!m.job&&!m.relay&&m.text?.trim()&&!m.sample)
  if(!rows.length)return notify('No saved transcripts to process.')
- modal('Check saved transcripts','<p>Scan '+rows.length+' saved transcripts for missed tasks. Existing tasks stay in place. No audio will be uploaded. '+(pcEnabled()?'Transcripts will be sent to OpenAI via Codex.':'')+'</p>'+wrap(btn('Check transcripts','scanNow()','primary')+btn('Cancel','closePop()','btn')))
+ modal('Check saved transcripts','<p>Scan '+rows.length+' saved transcripts for missed tasks. Tasks you edited stay in place; untouched automatic tasks are rewritten with detailed versions. No audio will be uploaded. '+(pcEnabled()?'Transcripts will be sent to OpenAI via Codex.':'')+'</p>'+wrap(btn('Check transcripts','scanNow()','primary')+btn('Cancel','closePop()','btn')))
  window.scanNow=()=>{
    try{writeDb({...db,meetings:db.meetings.map(m=>rows.includes(m)?{...m,job:'text'}:m)})}
    catch{return notify('Storage full. Export your backup before continuing.')}
