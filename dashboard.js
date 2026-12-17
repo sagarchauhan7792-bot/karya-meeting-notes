@@ -29,8 +29,10 @@ function quickReview(){
  if(!drafts.length)return
  modal('Assign tasks',drafts.map((t,i)=>'<section class="assign"><strong>'+esc(t.title)+'</strong><small>'+esc(t.quote)+'</small>'+field('own'+i,'Owner',t.owner)+field('due'+i,'Due date',t.date,'date')+'</section>').join('')+btn('Save assignments','assignNow()','primary wide'))
  window.assignNow=()=>{
-  const changes=new Map(drafts.map((t,i)=>[t.id,{owner:val('own'+i),date:val('due'+i),review:!val('own'+i)}]))
-  try{writeDb({...db,tasks:db.tasks.map(t=>changes.has(t.id)?{...t,...changes.get(t.id)}:t)})}
+  // Only rows the user changed are touched (kept by re-analysis). A changed task replaced by re-analysis while this form was open comes back with the assignment.
+  const changes=new Map(drafts.flatMap((t,i)=>val('own'+i)===(t.owner||'')&&val('due'+i)===(t.date||'')&&!!t.review===!val('own'+i)?[]:[[t.id,{owner:val('own'+i),date:val('due'+i),review:!val('own'+i),userEdited:true}]]))
+  const restored=drafts.filter(t=>changes.has(t.id)&&!get(t.id)).map(t=>({...t,...changes.get(t.id)}))
+  try{writeDb({...db,tasks:[...restored,...db.tasks.map(t=>changes.has(t.id)?{...t,...changes.get(t.id)}:t)]})}
   catch{return notify('Free space before saving.')}
   closePop();render()
  }
@@ -55,7 +57,7 @@ function scanPast(){
  if(demo)return notify('Sample meetings have already been processed.')
  const rows=db.meetings.filter(m=>!m.job&&!m.relay&&m.text?.trim()&&!m.sample)
  if(!rows.length)return notify('No saved transcripts to process.')
- modal('Check saved transcripts','<p>Scan '+rows.length+' saved transcripts for missed tasks. Tasks you edited stay in place; untouched automatic tasks are rewritten with detailed versions. No audio will be uploaded. '+(pcEnabled()?'Transcripts will be sent to OpenAI via Codex.':'')+'</p>'+wrap(btn('Check transcripts','scanNow()','primary')+btn('Cancel','closePop()','btn')))
+ modal('Check saved transcripts','<p>Scan '+rows.length+' saved transcripts for missed tasks. Tasks you edited stay in place; untouched automatic tasks are rewritten with detailed versions. No audio will be uploaded. '+(pcEnabled()?'Transcripts will be sent to OpenAI via Codex.':cloudAI()?'Transcripts will be sent to Cloud AI (Cloudflare Workers AI).':'')+'</p>'+wrap(btn('Check transcripts','scanNow()','primary')+btn('Cancel','closePop()','btn')))
  window.scanNow=()=>{
    try{writeDb({...db,meetings:db.meetings.map(m=>rows.includes(m)?{...m,job:'text'}:m)})}
    catch{return notify('Storage full. Export your backup before continuing.')}
