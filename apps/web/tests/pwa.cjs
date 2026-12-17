@@ -1,0 +1,148 @@
+const fs=require('fs'),vm=require('vm'),{JSDOM}=require('jsdom'),assert=require('node:assert/strict'),test=require('node:test')
+const html=fs.readFileSync('public/index.html','utf8'),tick=(ms=20)=>new Promise(r=>setTimeout(r,ms))
+// Same setup as browser.cjs, with a chosen URL and hooks that run before the app scripts.
+function app(t,url='https://app.test/',before=()=>{}){
+ const w=new JSDOM(html,{url,pretendToBeVisual:true,runScripts:'dangerously'}).window
+ t.after(()=>w.close())
+ w.scrollTo=()=>{};w.confirm=()=>true
+ w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+ w.HTMLDialogElement.prototype.close=function(){this.open=false}
+ w.HTMLElement.prototype.scrollIntoView=()=>{}
+ w.URL.createObjectURL=()=>'blob:test';w.URL.revokeObjectURL=()=>{}
+ w.AbortController=AbortController;w.File=File;w.Blob=Blob;w.structuredClone=structuredClone
+ Object.defineProperty(w.crypto,'subtle',{value:crypto.subtle})
+ w.downloads=[];w.HTMLAnchorElement.prototype.click=function(){w.downloads.push({name:this.download,href:this.href})}
+ before(w)
+ for(const [,name] of html.matchAll(/src="([^"?]+)/g)){const el=w.document.createElement('script');el.textContent=fs.readFileSync('public/'+name,'utf8');w.document.body.append(el)}
+ w.files=new Map()
+ w.eval('mediaStore=async(id,b)=>b===undefined?files.get(id):files.set(id,b)')
+ return w
+}
+function recorder(w){
+ w.mics=0
+ Object.defineProperty(w.navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async()=>{w.mics++;return {getTracks:()=>[{stop(){}}]}}}})
+ w.MediaRecorder=class{constructor(){this.state='inactive';this.mimeType='audio/webm;codecs=opus'}start(){this.state='recording'}pause(){this.state='paused'}resume(){this.state='recording'}stop(){this.state='inactive';this.ondataavailable({data:new Blob(['voice'],{type:this.mimeType})});this.onstop()}}
+}
+const share=(w,ok)=>{w.shared=[];Object.defineProperty(w.navigator,'canShare',{configurable:true,value:ok?()=>true:undefined});Object.defineProperty(w.navigator,'share',{configurable:true,value:ok?async d=>{w.shared.push(d)}:undefined})}
+function seed(w,meetings){w.eval('writeDb({...db,meetings:'+JSON.stringify(meetings)+'});go("Meetings")')}
+
+test('manifest is installable with a record shortcut and real icons',()=>{
+ const m=JSON.parse(fs.readFileSync('public/manifest.webmanifest','utf8'))
+ assert.equal(m.name,'Karya');assert.equal(m.short_name,'Karya')
+ assert.equal(m.start_url,'/?source=app');assert.equal(m.display,'standalone')
+ assert.match(m.theme_color,/^#[0-9a-f]{6}$/i);assert.match(m.background_color,/^#[0-9a-f]{6}$/i)
+ assert.deepEqual(m.shortcuts.map(s=>[s.name,s.url]),[['Record meeting','/?action=record']])
+ for(const size of [192,512]){
+  const icon=m.icons.find(i=>i.sizes===size+'x'+size&&i.type==='image/png'&&i.purpose==='any')
+  assert(icon&&m.icons.some(i=>i.src===icon.src&&i.purpose==='maskable'))
+  const png=fs.readFileSync('public'+icon.src)
+  assert.equal(png.subarray(1,4).toString(),'PNG');assert.equal(png.readUInt32BE(16),size);assert.equal(png.readUInt32BE(20),size)
+ }
+ assert.match(fs.readFileSync('public/icon.svg','utf8'),/^<svg xmlns="http:\/\/www.w3.org\/2000\/svg"/)
+})
+test('index links the manifest and every script shares one ?v= matching sw.js',()=>{
+ assert.match(html,/<link rel=manifest href="\/manifest.webmanifest" crossorigin=use-credentials>/)
+ assert.match(html,/<meta name=theme-color content="#[0-9a-f]{6}">/);assert.match(html,/<link rel=apple-touch-icon href="\/icon-192.png">/)
+ const tags=[...html.matchAll(/<script src="([^"]+)"/g)].map(m=>m[1])
+ assert(tags.length>=10&&tags.every(s=>/^[\w-]+\.js\?v=\d+$/.test(s)&&fs.existsSync('public/'+s.split('?')[0])))
+ const v=new Set(tags.map(s=>s.split('?v=')[1]))
+ assert.equal(v.size,1)
+ assert.match(fs.readFileSync('public/sw.js','utf8'),new RegExp("VERSION='"+[...v][0]+"'"))
+})
+test('?action=record starts the recorder, clears the flag, then offers Save and Share',async t=>{
+ const w=app(t,'https://app.test/?action=record&source=app',w=>{w.localStorage.voiceTerms='yes';w.localStorage.captureMode='Save audio only';recorder(w);share(w,true)})
+ await tick()
+ assert.equal(w.mics,1)
+ assert.equal(w.document.querySelector('#pop h2').textContent,'Recording')
+ assert.equal(w.location.search,'?source=app')
+ w.eval('rec.stop()')
+ await tick()
+ const toast=w.document.getElementById('toast')
+ assert.match(toast.textContent,/Recording saved/)
+ const [save,send]=toast.querySelectorAll('button')
+ assert.equal(save.textContent,'Save audio');assert.equal(send.textContent,'Share audio')
+ save.click();await tick()
+ assert.match(w.downloads[0].name,/^Meeting · \d\d-\d\d( [ap]m)? \d{4}-\d\d-\d\d\.webm$/i)
+ send.click();await tick()
+ assert.equal(w.shared[0].files[0].type,'audio/webm')
+})
+test('?action=record without consent shows the existing permission step first',async t=>{
+ const w=app(t,'https://app.test/?action=record',recorder)
+ await tick()
+ assert.equal(w.mics,0)
+ assert.equal(w.document.querySelector('#pop h2').textContent,'Before you start')
+ w.allowAudio();await tick()
+ assert.equal(w.mics,1)
+})
+test('Save audio downloads "<title> <date>.<ext>" and escapes titles',async t=>{
+ const w=app(t)
+ share(w,false)
+ w.files.set('a',new Blob(['x'],{type:'audio/mp4'}));w.files.set('b',new Blob(['x'],{type:'audio/ogg;codecs=opus'}))
+ seed(w,[{id:'a',title:'Weekly: HR/plan',date:'2026-12-16',media:true,text:''},{id:'b',title:'<img src=x onerror=alert(1)>',date:'2026-12-17',media:true,text:''},{id:'c',title:'Notes only',date:'2026-12-17',text:'HR: Send shortlist'}])
+ const main=w.document.getElementById('main')
+ assert.equal(main.querySelector('img'),null)
+ const saves=main.querySelectorAll('button[aria-label="Save audio"]')
+ assert.equal(saves.length,2)
+ assert.equal(main.querySelector('button[aria-label="Share audio"]'),null)
+ saves[0].click();saves[1].click();await tick()
+ assert.deepEqual(w.downloads.map(d=>d.name),['Weekly- HR-plan 2026-12-16.m4a','-img src=x onerror=alert(1)- 2026-12-17.ogg'])
+ for(const [type,ext] of [['audio/webm;codecs=opus','webm'],['audio/mpeg','mp3'],['audio/wav','wav'],['video/mp4','mp4'],['','webm']])assert.equal(w.audioFile(new Blob(['x'],{type}),{title:'T',date:'2026-12-17'}).name,'T 2026-12-17.'+ext)
+ assert.equal(w.audioFile(new File(['x'],'call.amr'),{title:'T',date:'2026-12-17'}).name,'T 2026-12-17.amr')
+})
+test('Share uses navigator.share with the file when canShare allows it, otherwise only Save shows',async t=>{
+ const w=app(t)
+ share(w,true)
+ w.files.set('a',new Blob(['x'],{type:'audio/mp4'}))
+ seed(w,[{id:'a',title:'Sales sync',date:'2026-12-16',media:true,text:''}])
+ w.document.querySelector('button[aria-label="Share audio"]').click();await tick()
+ const f=w.shared[0].files[0]
+ assert.equal(f.name,'Sales sync 2026-12-16.m4a');assert.equal(f.type,'audio/mp4')
+ w.meeting('a');await tick()
+ const player=[...w.document.querySelectorAll('#player button')].map(b=>b.textContent)
+ assert.deepEqual(player,['Save audio','Share'])
+ share(w,false);w.meeting('a');await tick()
+ assert.deepEqual([...w.document.querySelectorAll('#player button')].map(b=>b.textContent),['Save audio'])
+ w.saveAudio();await tick()
+ assert.equal(w.downloads.at(-1).name,'Sales sync 2026-12-16.m4a')
+ w.go('Meetings')
+ assert.equal(w.document.querySelector('button[aria-label="Share audio"]'),null)
+})
+test('service worker registers only on https, not on loopback or http',async t=>{
+ const reg=url=>{const calls=[];app(t,url,w=>Object.defineProperty(w.navigator,'serviceWorker',{value:{register:async u=>{calls.push(u)},addEventListener(){}}}));return calls}
+ assert.deepEqual(reg('https://karya.example/'),['/sw.js'])
+ assert.deepEqual(reg('http://127.0.0.1:4173/'),[])
+ assert.deepEqual(reg('https://localhost/'),[])
+ assert.equal(app(t).eval('typeof navigator.serviceWorker'),'undefined')
+})
+test('service worker never caches /api/, login redirects or audio, and caches the versioned shell',async()=>{
+ const src=fs.readFileSync('public/sw.js','utf8'),on={},puts=[],msgs=[],fetched=[],store=new Map()
+ const res=(url,o={})=>({ok:true,status:200,type:'basic',redirected:false,url,clone(){return this},text:async()=>html,...o})
+ let next=url=>res(url)
+ const cache={match:async r=>store.get(typeof r==='string'?r:new URL(r.url).pathname+new URL(r.url).search),put:async(k,r)=>{const key=typeof k==='string'?k:new URL(k.url).pathname+new URL(k.url).search;puts.push(key);store.set(key,r)}}
+ const self={addEventListener:(n,f)=>on[n]=f,skipWaiting(){},clients:{claim:async()=>{},matchAll:async()=>[{postMessage:m=>msgs.push(m)}]}}
+ vm.runInNewContext(src,{self,URL,location:new URL('https://app.test/sw.js'),fetch:async(r,o)=>{const u=typeof r==='string'?new URL(r,'https://app.test').href:r.url;fetched.push(u);return next(u)},caches:{open:async()=>cache,keys:async()=>['karya-v1','other'],delete:async()=>true}})
+ const go=async(path,mode='no-cors',method='GET')=>{let p=null;const waits=[];on.fetch({request:{url:'https://app.test'+path,mode,method},respondWith:x=>p=x,waitUntil:x=>waits.push(x)});const out=p&&await p;await Promise.all(waits);return out}
+ // Install while signed out: the shell redirects to /login, nothing is cached.
+ next=url=>res('https://app.test/login',{redirected:true})
+ let w=[];on.install({waitUntil:x=>w.push(x)});await Promise.all(w)
+ assert.deepEqual(puts,[])
+ // Signed in: index, every versioned script, manifest and icons.
+ next=url=>res(url);w=[];on.install({waitUntil:x=>w.push(x)});await Promise.all(w)
+ const scripts=[...html.matchAll(/<script src="([^"]+)"/g)].map(m=>'/'+m[1])
+ for(const k of ['/',...scripts,'/manifest.webmanifest','/icon.svg','/icon-192.png','/icon-512.png'])assert(puts.includes(k),k)
+ puts.length=0;fetched.length=0
+ for(const path of ['/api/sync','/api/scribe?ext=webm','/login','/logout','/sw.js','/Karya-CLI.zip','/meeting.webm'])assert.equal(await go(path),null,path)
+ assert.equal(await go('/api/sync','cors','POST'),null)
+ assert.equal(await go('/login','navigate'),null)
+ assert.deepEqual(fetched,[]);assert.deepEqual(puts,[])
+ // Cached shell answers navigations instantly; an expired session redirect is passed on, never cached, and the page is told to sign in.
+ next=()=>({type:'opaqueredirect',ok:false,status:0,redirected:false,url:'',clone(){return this}})
+ assert.equal((await go('/?action=record','navigate')).url,'https://app.test/')
+ assert.deepEqual(puts,[]);assert.equal(JSON.stringify(msgs),'[{"type":"signin"}]')
+ store.clear()
+ assert.equal((await go('/','navigate')).type,'opaqueredirect')
+ assert.deepEqual(puts,[])
+ // Uncached script comes from the network and is cached; a followed redirect is not.
+ next=url=>res(url);await go('/app.js?v=9');assert.deepEqual(puts,['/app.js?v=9'])
+ next=()=>res('https://app.test/login',{redirected:true});await go('/pc.js?v=9');assert.deepEqual(puts,['/app.js?v=9'])
+})

@@ -24,6 +24,12 @@ function mapAlias(owner,roster){
 function ownerFor(owner,quote,roster){
  owner=str(owner).slice(0,70)
  if(!owner||!normalize(owner)||/^speaker\s*\d+$/i.test(owner)||!(' '+normalize(quote)+' ').includes(' '+normalize(owner)+' ')||isRecipient(quote,owner))return ''
+ // Named only as the speaker ("Rahul: Amit ko report bhej dena"): the speaker owns it only for a first-person commitment.
+ const line=String(quote||'').trim().replace(/^\[\d+:\d\d(?::\d\d)?\]\s*/,''),speaker=line.match(/^([^:\n]{1,48}):\s*/u)
+ if(speaker&&normalize(speaker[1])===normalize(owner)){
+  const body=line.slice(speaker[0].length)
+  if(!(' '+normalize(body)+' ').includes(' '+normalize(owner)+' ')&&!/(?:^|[^\p{L}])(?:i|i'll|i’ll|i will|we|we'll|main|mai|hum|मैं|हम)(?=$|[^\p{L}])/iu.test(body))return ''
+ }
  return roster?mapAlias(owner,roster):owner
 }
 const same=(a,b)=>normalize(a.title)===normalize(b.title)&&normalize(a.owner)===normalize(b.owner)&&(a.date||'')===(b.date||'')

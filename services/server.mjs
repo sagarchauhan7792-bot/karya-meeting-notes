@@ -16,7 +16,7 @@ if(process.env.KARYA_ORIGIN&&(!gateway||gateway.length<32))throw Error('Configur
 const db=store(process.env.KARYA_DATA?resolve(process.env.KARYA_DATA):fileURLToPath(new URL('../.data',import.meta.url)))
 const root=new URL('../apps/web/',import.meta.url)
 const assets=new URL('public/',root)
-const files=Object.fromEntries(readdirSync(assets).map(f=>['/'+f,readFileSync(new URL(f,assets),f.endsWith('.zip')?'base64':'utf8')]))
+const files=Object.fromEntries(readdirSync(assets).map(f=>['/'+f,readFileSync(new URL(f,assets),/\.(zip|png|jpe?g|gif|webp|ico|woff2?|ttf|pdf|wasm|mp3|mp4|webm)$/i.test(f)?'base64':'utf8')]))
 const enabled=process.env.KARYA_CODEX==='1'
 if(enabled){
  files['/index.html']=files['/index.html'].replace(/<script src="flow\.js(?:\?v=\d+)?">/,m=>'<script src="hosted.js"></script>'+m)

@@ -19,7 +19,7 @@ test('private cloud host protects routes and supports workspace sync',async t=>{
  })
  assert.equal((await call('/',null,'wrong')).status,403)
  assert.match((await call('/')).text,/hosted.js/)
- assert.match((await call('/')).text,/<script src="accept\.js\?v=8"><\/script><script src="pc\.js/)
+ assert.match((await call('/')).text,/<script src="accept\.js\?v=9"><\/script><script src="pc\.js/)
  assert.match((await call('/accept.js')).text,/KaryaAccept/)
  assert.equal((await call('/api/sync',JSON.stringify({records:{},version:null}))).status,200)
  assert(JSON.parse((await call('/api/sync','{"read":true}')).text).version)

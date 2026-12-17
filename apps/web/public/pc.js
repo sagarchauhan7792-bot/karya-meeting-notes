@@ -150,6 +150,31 @@ async function pcReport(m){
  if(data.tasks.length&&!report.tasks.length)throw Error('No task matched the original transcript. Review the source.')
  return report
 }
+// Cloud AI: Workers AI via /api/analyze. The Cloudflare worker adds <meta name=karya-ai> to index.html only when its AI binding exists,
+// so GitHub Pages, the local preview and the Sites deployment never call it. Default engine there unless switched off.
+function cloudAI(){return !demo&&storage.cloudAI!=='off'&&!!document.querySelector('meta[name="karya-ai"]')}
+const cloudReasons={limit:'Cloud AI daily limit reached. Try after it resets.',ai_unavailable:'Cloud AI is not configured on this server.',format:'Cloud AI returned unreadable output.',model:'Cloud AI model error.',too_long:'Over 120,000 characters. Split the transcript.'}
+async function cloudReport(m){
+ const context=meetingContext(m)
+ let r
+ try{r=await fetch('/api/analyze',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:m.text,date:m.date,...(context.length?{context}:{})})})}
+ catch{throw Error('Cloud AI unreachable. Check the connection.')}
+ const data=await r.json().catch(()=>null)
+ if(!r.ok)throw Error(cloudReasons[data?.reason]||(r.status===401?'Sign in again to use Cloud AI.':'Cloud AI error '+r.status+'.'))
+ if(!Array.isArray(data?.tasks))throw Error(cloudReasons.format)
+ const strings=a=>(Array.isArray(a)?a:[]).filter(x=>typeof x==='string'&&x.trim()).map(x=>x.slice(0,600))
+ // Same acceptance as Codex (accept.js): verbatim quote, named non-recipient owner, roster alias, valid date, ≤6 steps, review when no owner.
+ const body=q=>q.replace(/^\[[\d:]+\]\s*/,'').replace(/^[^:\n]{1,48}:\s*/u,'')
+ // Spoken dates ("kal", "Friday tak") are resolved by the rules helper; the model often miscounts weekdays.
+ const tasks=KaryaAccept.acceptTasks({rows:data.tasks,text:m.text,roster:storage.teamList,extra:{source:m.id,project:m.title,status:'To do',priority:'Normal',model:true,pc:true}}).tasks.map(t=>{const d=typeof meetingDue==='function'&&meetingDue(body(t.quote),m.date);return d?{...t,date:d}:t})
+ return {tasks,notes:strings(data.summary),decisions:strings(data.decisions),questions:strings(data.questions),blockers:strings(data.blockers),cloud:true}
+}
+function toggleCloudAI(){
+ if(demo)return
+ storage.cloudAI=storage.cloudAI==='off'?'on':'off'
+ notify(storage.cloudAI==='off'?'Cloud AI off · Rules engine':'Cloud AI on')
+ captureSettings()
+}
 
 function memoryMenu(){
  const on=storage.pcMemory==='yes'
@@ -167,7 +192,7 @@ function meetingContext(m){
  for(const prev of db.meetings){
    if(prev.id===m.id||prev.private||prev.sample||!prev.processed||prev.title==='Brain dump'||prev.date>m.date||prev.captured&&m.captured&&prev.captured>m.captured)continue
    const entries=db.tasks.filter(t=>t.source===prev.id&&!t.sample&&!t.private).map(t=>[t.status,t.owner,t.title].filter(Boolean).join(' · '))
-   if(prev.engine==='Codex CLI'&&prev.minutes)entries.push(prev.minutes.split('Action items')[0].slice(0,300))
+   if(['Codex CLI','Cloud AI'].includes(prev.engine)&&prev.minutes)entries.push(prev.minutes.split('Action items')[0].slice(0,300))
    for(const e of entries){
      const line=(prev.date+' '+prev.title+' · '+e).slice(0,420)
      const score=[...tokens(line)].filter(w=>words.has(w)).length

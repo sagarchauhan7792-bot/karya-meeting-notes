@@ -188,3 +188,75 @@ test('Codex recipient is not the owner, steps are capped at six and trimmed, uno
  assert.deepEqual([...report.tasks].map(x=>x.review),[true,true,false])
  assert.deepEqual([...report.tasks[0].checks].map(c=>c.title),['one','2','3','4','5','6'])
 })
+// Cloud AI (Workers AI): only when the worker marks index.html, validated by accept.js, Rules fallback without paid speech.
+const cloudText=['Amit: Weekend pe match dekha? Kya game tha yaar.','Neha: Main kal draft bhej dungi.','Amit: Rohit ko invoice bhejna hai.','Amit: Who will approve the budget?'].join('\n')
+const cloudReply={summary:['Cricket chat before the meeting','Draft timeline'],decisions:['Ship on Friday'],questions:['Who approves the budget?'],blockers:['Waiting for client logo'],tasks:[
+ {title:'Send the draft',owner:'Neha',date:'2026-12-17',quote:'Neha: Main kal draft bhej dungi.',steps:['Finish edits','Email it']},
+ {title:'Send the invoice',owner:'Rohit',date:'',quote:'Amit: Rohit ko invoice bhejna hai.',steps:[]},
+ {title:'Book the venue',owner:'Sagar',date:'2026-12-18',quote:'Sagar will book the venue',steps:[]}]}
+function cloudApp(t,flag=true){
+ const w=app();t.after(()=>w.close())
+ if(flag){const meta=w.document.createElement('meta');meta.name='karya-ai';meta.content='workers-ai';w.document.head.append(meta)}
+ w.calls=[]
+ w.eval('mediaStore=async()=>null')
+ return w
+}
+const idle=async w=>{for(let i=0;i<300&&w.eval('running');i++)await new Promise(r=>setTimeout(r,10));assert(!w.eval('running'))}
+test('Cloud AI is the default on the cloud worker; result goes through accept.js; minutes include discussion',async t=>{
+ const w=cloudApp(t)
+ w.fetch=async(url,opt)=>{w.calls.push([url,JSON.parse(opt.body)]);return {ok:true,status:200,json:async()=>cloudReply}}
+ w.enqueue({id:'00000000-0000-4000-8000-000000000001',title:'Weekly',date:'2026-12-16',text:cloudText},'text')
+ await idle(w)
+ assert.equal(w.calls.length,1)
+ assert.equal(w.calls[0][0],'/api/analyze');assert.deepEqual(w.calls[0][1],{text:cloudText,date:'2026-12-16'})
+ const db=JSON.parse(w.localStorage.karya),m=db.meetings[0]
+ assert.equal(m.engine,'Cloud AI');assert(!m.error)
+ assert.equal(db.tasks.length,2,'invented quote rejected')
+ const draft=db.tasks.find(x=>x.title==='Send the draft'),invoice=db.tasks.find(x=>x.title==='Send the invoice')
+ assert.equal(draft.owner,'Neha');assert.equal(draft.date,'2026-12-17');assert.equal(draft.review,false)
+ assert.deepEqual(draft.checks.map(c=>c.title),['Finish edits','Email it'])
+ assert.equal(invoice.owner,'','recipient is not the owner');assert.equal(invoice.review,true)
+ for(const s of ['Key points','Cricket chat before the meeting','Decisions','Ship on Friday','Action items','Send the draft · Neha · 2026-12-17','Waiting on','Open questions','Who approves the budget?'])assert(m.minutes.includes(s),s)
+ // Re-analysis (scan) uses Cloud AI again without duplicating tasks.
+ w.scanPast();w.scanNow();await idle(w)
+ assert.equal(w.calls.length,2);assert.equal(w.eval('db.tasks.length'),2)
+})
+test('no Cloud AI without the worker flag or when switched off',async t=>{
+ for(const [flag,off] of [[false,false],[true,true]]){
+  const w=cloudApp(t,flag)
+  if(off)w.eval("storage.cloudAI='off'")
+  w.fetch=async url=>{w.calls.push(url);throw Error('unexpected fetch')}
+  w.enqueue({id:'00000000-0000-4000-8000-000000000002',title:'Weekly',date:'2026-12-16',text:'Neha, kal tak deck share kar dena.'},'text')
+  await idle(w)
+  assert.equal(w.calls.length,0)
+  assert.equal(w.eval('db.meetings[0].engine'),'Rules')
+  w.captureSettings()
+  assert.equal(w.document.body.textContent.includes('Cloud AI · Off'),flag)
+  if(flag){w.toggleCloudAI();assert(w.eval('cloudAI()'));assert(w.document.body.textContent.includes('Cloud AI · On'))}
+ }
+})
+test('Cloud AI failure falls back to Rules with a visible note, no speech retry; Retry upgrades the Rules task',async t=>{
+ const w=cloudApp(t)
+ const text='Neha: Neha will send the draft tomorrow.'
+ let reply=()=>({ok:false,status:429,json:async()=>({reason:'limit'})})
+ w.fetch=async(url,opt)=>{w.calls.push(url);return reply()}
+ const id='00000000-0000-4000-8000-000000000003'
+ w.enqueue({id,title:'Standup',date:'2026-12-16',text,media:true},'text')
+ await idle(w)
+ let db=JSON.parse(w.localStorage.karya)
+ assert.deepEqual(w.calls,['/api/analyze'],'no ElevenLabs call')
+ assert.equal(db.meetings[0].engine,'Rules');assert.equal(db.meetings[0].job,'');assert(db.meetings[0].processed)
+ assert.match(db.meetings[0].error,/daily limit.*Rules notes saved/)
+ assert.equal(db.tasks.length,1);assert.equal(db.tasks[0].title,'Neha will send the draft tomorrow')
+ // Network failure also falls back.
+ reply=()=>{throw Error('offline')}
+ w.retryJob(id);await idle(w)
+ assert.match(w.eval('db.meetings[0].error'),/unreachable/)
+ reply=()=>({ok:true,status:200,json:async()=>({summary:['Draft status'],decisions:[],questions:[],blockers:[],tasks:[{title:'Send the draft',owner:'Neha',date:'2026-12-17',quote:text,steps:['Proofread']}]})})
+ w.retryJob(id);await idle(w)
+ db=JSON.parse(w.localStorage.karya)
+ assert.deepEqual(w.calls,['/api/analyze','/api/analyze','/api/analyze'])
+ assert.equal(db.meetings[0].engine,'Cloud AI');assert(!db.meetings[0].error)
+ assert.equal(db.tasks.length,1,'Rules task upgraded, not duplicated')
+ assert.equal(db.tasks[0].title,'Send the draft');assert.equal(db.tasks[0].owner,'Neha');assert.equal(db.tasks[0].date,'2026-12-17')
+})

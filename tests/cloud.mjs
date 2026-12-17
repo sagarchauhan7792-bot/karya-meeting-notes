@@ -105,3 +105,13 @@ test('accept.js loads in Node and applies the shared invariants',()=>{
  assert(A.isRecipient('Amit ji ko deck share karo','Amit')&&!A.isRecipient('Amit deck share karo','Amit'))
  assert.equal(A.mapAlias('akshit','Akshit=अक्षित, HR=एचआर'),'Akshit');assert.equal(A.validDate('2026-12-17'),'2026-12-17');assert.equal(A.validDate('soon'),'')
 })
+test('speaker of a command is not its owner unless the line is first-person',()=>{
+ const A=createRequire(import.meta.url)('../apps/web/public/accept.js')
+ assert.equal(A.ownerFor('Rahul','Rahul: Aur Amit ko final report bhej dena Friday tak.'),'')
+ assert.equal(A.ownerFor('Rahul','Rahul: Neha, tum kal tak draft bhej dena.'),'')
+ assert.equal(A.ownerFor('Neha','Neha: Theek hai, main kal shaam tak bhej dungi.'),'Neha')
+ assert.equal(A.ownerFor('Amit','[02:10] Amit: I will call the client on Monday.'),'Amit')
+ assert.equal(A.ownerFor('Neha','Rahul: Neha, tum kal tak new pricing ka draft bana ke bhej dena.'),'Neha')
+ // "mein" (Hindi "in") is not a first-person marker.
+ assert.equal(A.ownerFor('Rahul','Rahul: Report meeting mein share karna.'),'')
+})
