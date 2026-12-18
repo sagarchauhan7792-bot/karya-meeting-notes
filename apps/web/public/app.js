@@ -158,6 +158,8 @@ render()
 // Home-screen shortcut /?action=record opens straight into the recorder; drop the flag so a reload does not record again.
 const launch=new URLSearchParams(location.search)
 if(launch.get('action')==='record'){launch.delete('action');history.replaceState(null,'',location.pathname+(String(launch)?'?'+launch:'')+location.hash);permit(record)}
+// Tapped a phone reminder (sw.js): open the daily briefing.
+if(launch.get('action')==='brief'){launch.delete('action');history.replaceState(null,'',location.pathname+(String(launch)?'?'+launch:'')+location.hash);if(!demo)dailyBrief()}
 // Shared from WhatsApp or another app (manifest share_target, sw.js): import the files as meetings, or the text as a transcript.
 if(launch.get('action')==='share'){const failed=launch.has('error');launch.delete('action');launch.delete('error');history.replaceState(null,'',location.pathname+(String(launch)?'?'+launch:'')+location.hash);void openShared(failed)}
 const sharedTypes={'audio/ogg':'ogg','audio/opus':'opus','audio/mpeg':'mp3','audio/mp3':'mp3','audio/mp4':'m4a','audio/x-m4a':'m4a','audio/aac':'aac','audio/amr':'amr','audio/3gpp':'3gp','audio/wav':'wav','audio/x-wav':'wav','audio/webm':'webm','audio/flac':'flac','video/mp4':'mp4','video/3gpp':'3gp','video/webm':'webm','text/plain':'txt'}
@@ -195,7 +197,7 @@ function reloadApp(){location.reload()}
 // Installed app: cache the shell for instant start. Skipped on loopback previews and http.
 if(location.protocol==='https:'&&!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)&&navigator.serviceWorker){
  navigator.serviceWorker.register('/sw.js').catch(()=>{})
- navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='signin')notify('Session expired.',btn('Sign in',"location.assign('/login')"),20000)})
+ navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='signin')notify('Session expired.',btn('Sign in',"location.assign('/login')"),20000);if(e.data?.type==='brief'&&!active&&!unsavedInput())dailyBrief()})
  // A new version took over: reload once so its code runs now. Never while recording, processing or with unsaved input in a form; offer a Reload button instead.
  let hadController=!!navigator.serviceWorker.controller
  navigator.serviceWorker.addEventListener('controllerchange',()=>{

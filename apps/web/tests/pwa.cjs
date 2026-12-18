@@ -235,3 +235,69 @@ test('?action=share with only text saves it as a transcript; an empty or failed 
  assert.match(f.document.getElementById('toast').textContent,/Open Karya once, then share again/);assert.equal(f.location.search,'')
  assert.equal(f.eval('db.meetings.length'),0)
 })
+// Phone reminders: the push handler shows due tasks from /api/reminder; a tap opens the briefing.
+test('service worker push shows due, overdue and review counts with task titles; tap focuses Karya or opens the briefing',async()=>{
+ const src=fs.readFileSync('public/sw.js','utf8'),on={},shown=[],posted=[],opened=[]
+ let reply={ok:true,json:async()=>({due:[{title:'Send draft',owner:'Neha',date:'2000-01-01'},{title:'Book venue',owner:'',date:'2999-01-01'},{title:'Call Ravi',owner:'Amit',date:'2999-01-01'},{title:'Fourth',owner:'',date:'2999-01-01'}],count:5,review:2})}
+ let clients=[]
+ const self={addEventListener:(n,f)=>on[n]=f,skipWaiting(){},registration:{showNotification:async(t,o)=>shown.push({t,o})},clients:{claim:async()=>{},matchAll:async()=>clients,openWindow:async u=>opened.push(u)}}
+ vm.runInNewContext(src,{self,URL,Headers,Response,location:new URL('https://app.test/sw.js'),fetch:async(u,o)=>{posted.push({u,body:JSON.parse(o.body)});if(reply instanceof Error)throw reply;return reply},caches:{}})
+ const push=async()=>{const w=[];on.push({waitUntil:x=>w.push(x)});await Promise.all(w)}
+ await push()
+ assert.equal(posted[0].u,'/api/reminder');assert.match(posted[0].body.today,/^\d{4}-\d\d-\d\d$/);assert(Number.isInteger(posted[0].body.tzo))
+ assert.equal(shown[0].t,'Karya · 4 due today · 1 overdue · 2 to review')
+ assert.equal(shown[0].o.body,'• Send draft (Neha)\n• Book venue\n• Call Ravi (Amit)\n+2 more')
+ assert.equal(shown[0].o.tag,'karya-brief');assert.equal(shown[0].o.data.url,'/?action=brief')
+ // Offline or signed out: a generic notification is still shown (browsers require one per push).
+ reply=Error('offline');await push();assert.equal(shown[1].t,'Karya · Daily briefing')
+ reply={ok:false,status:401};await push();assert.equal(shown[2].o.body,'Open Karya to see what is due today.')
+ const tap=async()=>{let closed=false;const w=[];on.notificationclick({notification:{close(){closed=true}},waitUntil:x=>w.push(x)});await Promise.all(w);return closed}
+ assert(await tap());assert.deepEqual(opened,['/?action=brief'])
+ const msgs=[];let focused=false;clients=[{url:'https://other.test/',postMessage(){}},{url:'https://app.test/?x',postMessage:m=>msgs.push(m),focus:async()=>{focused=true}}]
+ await tap();assert.equal(JSON.stringify(msgs),'[{"type":"brief"}]');assert(focused);assert.equal(opened.length,1)
+})
+function pushEnv(w,{permission='granted',existing=null}={}){
+ w.pushCalls=[];w.subscribed=[];w.unsubscribed=0
+ const sub={endpoint:'https://fcm.googleapis.com/fcm/send/abc',toJSON(){return {endpoint:this.endpoint,keys:{p256dh:'p',auth:'a'}}},unsubscribe:async()=>{w.unsubscribed++;return true}}
+ let current=existing&&sub
+ const reg={pushManager:{getSubscription:async()=>current,subscribe:async o=>{w.subscribed.push(o);current=sub;return sub}}}
+ Object.defineProperty(w.navigator,'serviceWorker',{configurable:true,value:{ready:Promise.resolve(reg),register:async()=>{},addEventListener(){}}})
+ w.PushManager=function(){}
+ w.Notification=function(){};w.Notification.permission=permission;w.Notification.requestPermission=async()=>w.Notification.permission
+ const meta=w.document.createElement('meta');meta.name='karya-push';meta.content=Buffer.from([4,...Array(64).fill(7)]).toString('base64url');w.document.head.append(meta)
+ w.fetch=async(u,o)=>{if(u==='/api/push'){w.pushCalls.push(JSON.parse(o.body));return {ok:true,status:200,json:async()=>({next:1})}}return {ok:true,status:200,json:async()=>({records:{},version:'1'})}}
+}
+test('reminder settings subscribe this phone for push at the chosen time, turn on sync, and turn off cleanly',async t=>{
+ const w=app(t,'https://app.test/',w=>pushEnv(w))
+ w.alertSettings()
+ assert.match(w.document.getElementById('pop').textContent,/even when Karya is closed/)
+ w.document.getElementById('dailyTime').value='08:30'
+ await w.enableBrief();await tick()
+ assert.equal(w.subscribed.length,1);assert.equal(w.subscribed[0].userVisibleOnly,true)
+ assert.deepEqual([...w.subscribed[0].applicationServerKey].slice(0,3),[4,7,7])
+ assert.equal(w.pushCalls.length,1)
+ const call=w.pushCalls[0]
+ assert.equal(call.subscription.endpoint,'https://fcm.googleapis.com/fcm/send/abc');assert.equal(call.time,'08:30');assert.equal(call.tzo,new Date().getTimezoneOffset())
+ assert.equal(w.localStorage.pushOn,'yes');assert.equal(w.localStorage.syncEnabled,'yes');assert.equal(w.localStorage.dailyTime,'08:30')
+ assert.match(w.document.getElementById('toast').textContent,/Phone reminder saved for 08:30/)
+ // The in-tab reminder stays quiet while phone reminders are on.
+ w.localStorage.lastBrief='';w.eval("db.tasks.push({id:uid(),title:'Due',owner:'Neha',date:day(),status:'To do',priority:'Normal'})");w.briefAlert()
+ assert.equal(w.localStorage.lastBrief,'')
+ w.alertSettings();await w.disableBrief();await tick()
+ assert.deepEqual(w.pushCalls[1],{remove:true,endpoint:'https://fcm.googleapis.com/fcm/send/abc'});assert.equal(w.unsubscribed,1)
+ assert.equal(w.localStorage.pushOn,undefined);assert.equal(w.localStorage.dailyTime,undefined)
+})
+test('reminder settings: notifications blocked keeps the in-tab reminder and says why; no push key shows the tab-only text',async t=>{
+ const w=app(t,'https://app.test/',w=>pushEnv(w,{permission:'denied'}))
+ w.alertSettings();w.document.getElementById('dailyTime').value='09:00'
+ await w.enableBrief();await tick()
+ assert.equal(w.subscribed.length,0);assert.equal(w.localStorage.pushOn,undefined);assert.equal(w.localStorage.dailyTime,'09:00')
+ assert.match(w.document.getElementById('toast').textContent,/Phone reminder not set · Allow notifications/)
+ const plain=app(t)
+ plain.alertSettings();assert.match(plain.document.getElementById('pop').textContent,/Keep the Karya tab open/)
+})
+test('?action=brief from a reminder tap opens the daily briefing and clears the flag',async t=>{
+ const w=app(t,'https://app.test/?action=brief')
+ await tick()
+ assert.equal(w.location.search,'');assert.match(w.document.querySelector('#pop h2').textContent,/brief/i)
+})

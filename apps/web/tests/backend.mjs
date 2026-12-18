@@ -10,9 +10,16 @@ const signIn=async(config,headers={})=>worker.fetch(new Request(origin+'/login',
 const cookie=(await signIn(pw)).headers.get('set-cookie').split(';')[0]
 // Fake D1 over a Map, honoring exactly the SQL in worker/api.js; each statement is atomic, awaits interleave like concurrent requests.
 // parts: key -> [{n,etag,value}] (workspace_part). batch() runs its statements together after one await, like a D1 transaction.
-function d1(rows=new Map(),parts=new Map()){
+function d1(rows=new Map(),parts=new Map(),push=new Map(),digests=new Map()){
  const owns=(k,etag)=>rows.get(k)?.etag===etag
  const sql=[
+  [/^INSERT INTO digest\(user,value\) VALUES\(\?,\?\) ON CONFLICT\(user\) DO UPDATE SET value=excluded\.value$/,([u,value])=>{digests.set(u,value);return {changes:1}}],
+  [/^SELECT value FROM digest WHERE user=\?$/,([u])=>({first:digests.has(u)?{value:digests.get(u)}:null})],
+  [/^INSERT INTO push\(endpoint,user,origin,hh,mm,tzo,next_at\) VALUES\(\?,\?,\?,\?,\?,\?,\?\) ON CONFLICT\(endpoint\) DO UPDATE SET user=excluded\.user,origin=excluded\.origin,hh=excluded\.hh,mm=excluded\.mm,tzo=excluded\.tzo,next_at=excluded\.next_at$/,([endpoint,user,origin,hh,mm,tzo,next_at])=>{push.set(endpoint,{endpoint,user,origin,hh,mm,tzo,next_at});return {changes:1}}],
+  [/^DELETE FROM push WHERE endpoint=\? AND user=\?$/,([e,u])=>{if(push.get(e)?.user!==u)return {changes:0};push.delete(e);return {changes:1}}],
+  [/^DELETE FROM push WHERE endpoint=\?$/,([e])=>({changes:push.delete(e)?1:0})],
+  [/^SELECT endpoint,user,origin,hh,mm,tzo FROM push WHERE next_at<=\? ORDER BY next_at LIMIT 25$/,([now])=>({results:[...push.values()].filter(x=>x.next_at<=now).sort((a,b)=>a.next_at-b.next_at).slice(0,25).map(({next_at,...x})=>x)})],
+  [/^UPDATE push SET next_at=\? WHERE endpoint=\?$/,([at,e])=>{const x=push.get(e);if(!x)return {changes:0};x.next_at=at;return {changes:1}}],
   [/^SELECT etag,value FROM workspace WHERE key=\?$/,([k])=>({first:rows.has(k)?{...rows.get(k)}:null})],
   [/^SELECT value FROM workspace_part WHERE key=\? AND etag=\(SELECT etag FROM workspace WHERE key=\?\) ORDER BY n$/,([k])=>({results:(parts.get(k)||[]).filter(p=>owns(k,p.etag)).sort((a,b)=>a.n-b.n).map(p=>({value:p.value}))})],
   [/^SELECT 1 AS x FROM workspace WHERE key=\?$/,([k])=>({first:rows.has(k)?{x:1}:null})],
@@ -23,7 +30,7 @@ function d1(rows=new Map(),parts=new Map()){
  ]
  const big=a=>{if(a.some(v=>typeof v==='string'&&Buffer.byteLength(v)>2000000))throw Error('string or blob too big: SQLITE_TOOBIG')}
  const result=r=>({success:true,results:r.results||(r.first?[r.first]:[]),meta:{changes:r.changes??0}})
- return {rows,parts,prepare(q){
+ return {rows,parts,push,digests,prepare(q){
   const op=sql.find(([re])=>re.test(q))?.[1]
   if(!op)throw Error('unexpected SQL '+q)
   return {bind:(...a)=>{
@@ -433,4 +440,80 @@ test('share target POST that bypasses the service worker is not stored and lands
   const r=await worker.fetch(new Request(origin+'/share',{method:'POST',body:form}),config,{})
   assert.equal(r.status,303);assert.equal(r.headers.get('location'),origin+'/?action=share&error=1')
  }
+})
+
+// Phone reminders: subscription API, digest written at sync, cron sends signed empty pushes only when something is due.
+const subtle=crypto.subtle
+const vapid=async()=>{const k=await subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);return {jwk:await subtle.exportKey('jwk',k.privateKey),pub:k.publicKey}}
+const FCM='https://fcm.googleapis.com/fcm/send/abc123'
+test('push: VAPID key meta, subscribe validation, next reminder time, unsubscribe',async()=>{
+ const {jwk}=await vapid(),db=d1(),config={...pw,DB:db,VAPID_PRIVATE_KEY:JSON.stringify(jwk)}
+ globalThis.files={'/index.html':'<!doctype html><meta charset=utf-8><title>K</title>'}
+ const page=await (await worker.fetch(new Request(origin+'/',{headers:{cookie}}),config,{})).text()
+ const key=page.match(/<meta name="karya-push" content="([\w-]+)">/)[1]
+ const raw=Buffer.from(key,'base64url');assert.equal(raw.length,65);assert.equal(raw[0],4)
+ assert.equal(Buffer.from(jwk.x,'base64url').compare(raw.subarray(1,33)),0)
+ assert(!(await (await worker.fetch(new Request(origin+'/',{headers:{cookie}}),{...pw,DB:db},{})).text()).includes('karya-push'),'no key, no meta')
+ delete globalThis.files
+ const sub=(body,c=config,h={})=>call('/api/push',JSON.stringify(body),{cookie,...h},c)
+ assert.equal((await sub({subscription:{endpoint:FCM},time:'09:00',tzo:-330},{...pw,DB:db})).status,503)
+ assert.equal((await sub({subscription:{endpoint:FCM},time:'09:00',tzo:-330},config,{cookie:''})).status,401)
+ for(const endpoint of ['https://evil.example/push','http://fcm.googleapis.com/x','https://fcm.googleapis.com.evil.example/x',FCM+'x'.repeat(900)])assert.equal((await sub({subscription:{endpoint},time:'09:00',tzo:-330})).status,400,endpoint)
+ for(const [time,tzo] of [['9:00',-330],['24:00',-330],['09:00',99999],['09:00','x']])assert.equal((await sub({subscription:{endpoint:FCM},time,tzo})).status,400,time+' '+tzo)
+ const before=Date.now(),ok=await sub({subscription:{endpoint:FCM,keys:{p256dh:'x',auth:'y'}},time:'09:00',tzo:-330})
+ assert.equal(ok.status,200)
+ const row=db.push.get(FCM),{next}=await ok.json()
+ assert.deepEqual([row.user,row.origin,row.hh,row.mm,row.tzo,row.next_at],['owner',origin,9,0,-330,next])
+ // 09:00 in India is 03:30 UTC, within the next 24 hours.
+ const d=new Date(next);assert.equal(d.getUTCHours()*60+d.getUTCMinutes(),3*60+30);assert(next>before&&next<=before+86400000)
+ for(const ep of ['https://updates.push.services.mozilla.com/wpush/v2/x','https://web.push.apple.com/QW','https://wns2-par02p.notify.windows.com/w/?token=x'])assert.equal((await sub({subscription:{endpoint:ep},time:'21:15',tzo:0})).status,200,ep)
+ assert.equal((await sub({remove:true,endpoint:FCM})).status,200);assert.equal(db.push.has(FCM),false)
+})
+test('push: sync writes the reminder digest; /api/reminder returns due, overdue and review counts',async()=>{
+ const db=d1(),config={...pw,DB:db}
+ const id=i=>'11111111-2222-4333-8444-55555555555'+i,task=(i,extra)=>({group:'tasks',data:{id:id(i),title:'Task '+i,owner:'Neha',status:'To do',priority:'Normal',...extra}})
+ const records={[id(0)]:task(0,{date:'2026-12-17'}),[id(1)]:task(1,{date:'2026-12-18'}),[id(2)]:task(2,{date:'2026-12-25'}),[id(3)]:task(3,{date:'2026-12-18',status:'Done'}),[id(4)]:task(4,{review:true}),[id(5)]:task(5,{})}
+ assert.equal((await call('/api/sync',JSON.stringify({records}),{cookie},config)).status,200)
+ const saved=JSON.parse(db.digests.get('owner'))
+ assert.deepEqual(saved,{tasks:[{title:'Task 0',owner:'Neha',date:'2026-12-17'},{title:'Task 1',owner:'Neha',date:'2026-12-18'},{title:'Task 2',owner:'Neha',date:'2026-12-25'}],review:1})
+ const r=await call('/api/reminder',JSON.stringify({today:'2026-12-18'}),{cookie},config)
+ assert.deepEqual(await r.json(),{due:saved.tasks.slice(0,2),count:2,review:1})
+ assert.equal((await call('/api/reminder','{}',{cookie:''},config)).status,401)
+ // No digest yet (workspace synced before this version): built once from the stored workspace.
+ db.digests.clear()
+ assert.equal((await (await call('/api/reminder',JSON.stringify({today:'2026-12-30'}),{cookie},config)).json()).count,3)
+ assert(db.digests.has('owner'))
+})
+test('push: cron sends a VAPID-signed empty push only when tasks are due, schedules the next day, drops expired subscriptions',async t=>{
+ const {jwk,pub}=await vapid(),db=d1(),config={...pw,DB:db,VAPID_PRIVATE_KEY:JSON.stringify(jwk)}
+ db.digests.set('owner',JSON.stringify({tasks:[{title:'Send draft',owner:'Neha',date:'2026-12-18'}],review:0}))
+ const now=Date.parse('2026-12-18T03:31:00Z')
+ const add=(endpoint,next_at,tzo=-330)=>db.push.set(endpoint,{endpoint,user:'owner',origin,hh:9,mm:0,tzo,next_at})
+ add(FCM,now-60000);add('https://web.push.apple.com/gone',now-1000);add('https://fcm.googleapis.com/fcm/send/later',now+3600000)
+ const sent=[]
+ t.mock.method(globalThis,'fetch',async(url,opt)=>{sent.push({url,opt});return new Response(null,{status:url.endsWith('/gone')?410:201})})
+ const jobs=[];await worker.scheduled({scheduledTime:now},config,{waitUntil:p=>jobs.push(p)});await Promise.all(jobs)
+ assert.deepEqual(sent.map(s=>s.url).sort(),[FCM,'https://web.push.apple.com/gone'].sort())
+ const {opt}=sent.find(s=>s.url===FCM)
+ assert.equal(opt.method,'POST');assert.equal(opt.headers['content-length'],'0');assert.equal(opt.body,undefined);assert.equal(opt.headers.ttl,'43200')
+ const [,jwt,k]=opt.headers.authorization.match(/^vapid t=([\w-]+\.[\w-]+\.[\w-]+), k=([\w-]+)$/)
+ const [h,p,sig]=jwt.split('.')
+ assert.deepEqual(JSON.parse(Buffer.from(h,'base64url')),{typ:'JWT',alg:'ES256'})
+ const claims=JSON.parse(Buffer.from(p,'base64url'))
+ assert.equal(claims.aud,'https://fcm.googleapis.com');assert.equal(claims.sub,origin);assert(claims.exp>now/1000&&claims.exp<=now/1000+86400)
+ assert(await subtle.verify({name:'ECDSA',hash:'SHA-256'},pub,Buffer.from(sig,'base64url'),new TextEncoder().encode(h+'.'+p)),'valid ES256 signature')
+ assert.equal(Buffer.from(k,'base64url').length,65)
+ // Next reminder: tomorrow 09:00 IST; the expired subscription is removed; the later one untouched.
+ assert.equal(db.push.get(FCM).next_at,Date.parse('2026-12-19T03:30:00Z'))
+ assert.equal(db.push.has('https://web.push.apple.com/gone'),false)
+ assert.equal(db.push.get('https://fcm.googleapis.com/fcm/send/later').next_at,now+3600000)
+ // Nothing due: no push, still rescheduled. A failed send (500) is retried on the next run.
+ sent.length=0;db.digests.set('owner',JSON.stringify({tasks:[{title:'Later',owner:'',date:'2026-12-30'}],review:0}))
+ add(FCM,now-1);await worker.scheduled({scheduledTime:now},config,{waitUntil:p=>jobs.push(p)});await Promise.all(jobs)
+ assert.equal(sent.length,0);assert.equal(db.push.get(FCM).next_at,Date.parse('2026-12-19T03:30:00Z'))
+ db.digests.set('owner',JSON.stringify({tasks:[],review:2}))
+ t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:500}))
+ t.mock.method(console,'warn',()=>{})
+ add(FCM,now-1);await worker.scheduled({scheduledTime:now},config,{waitUntil:p=>jobs.push(p)});await Promise.all(jobs)
+ assert.equal(db.push.get(FCM).next_at,now-1,'retried next run')
 })

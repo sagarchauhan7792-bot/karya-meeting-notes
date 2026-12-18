@@ -31,5 +31,9 @@ simple = { limit = 10, period = 60 }
 # Cloud AI (POST /api/analyze) uses NVIDIA-hosted models: wrangler secret put NVIDIA_API_KEY. See docs/CLOUDFLARE.md.
 # Optional: [vars] KARYA_AI_MODELS = "model-a,model-b" overrides the fallback list in worker/api.js.
 
+# Phone reminders: every 15 minutes the worker sends due Web Push reminders (secret VAPID_PRIVATE_KEY, D1 tables in migrations/0003_push.sql).
+[triggers]
+crons = ["*/15 * * * *"]
+
 [observability]
 enabled = true

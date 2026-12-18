@@ -65,7 +65,8 @@ function scanPast(){
  }
 }
 function briefAlert(){
- if(demo||!storage.dailyTime||storage.lastBrief===day()||active||p.open)return
+ // Phone reminders come from the cloud (sw.js push); the in-tab reminder would repeat them.
+ if(demo||!storage.dailyTime||storage.pushOn==='yes'||storage.lastBrief===day()||active||p.open)return
  const now=new Date()
  if([now.getHours(),now.getMinutes()].map(n=>String(n).padStart(2,'0')).join(':')<storage.dailyTime)return
  const n=openTasks().filter(t=>late(t)||t.date===day()).length
@@ -82,16 +83,47 @@ function briefAlert(){
  if(!document.hidden)dailyBrief()
  else storage.lastBrief=''
 }
+// The worker adds <meta name="karya-push"> (VAPID public key) when it can send phone reminders.
+function pushKey(){return document.querySelector('meta[name="karya-push"]')?.content||''}
+function pushReady(){return !demo&&!!pushKey()&&!!navigator.serviceWorker&&'PushManager' in window&&!!window.Notification}
+async function pushSubscription(create){
+  const reg=await navigator.serviceWorker.ready,old=await reg.pushManager.getSubscription()
+  if(old||!create)return old
+  const raw=atob(pushKey().replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-pushKey().length%4)%4))
+  return reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(raw,c=>c.charCodeAt(0))})
+}
+async function pushSave(body){
+  const r=await fetch('/api/push',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+  if(!r.ok)throw Error(r.status===401?'Sign in again first.':'Reminder server unavailable ('+r.status+').')
+}
 function alertSettings(){
  if(demo)return notify('Reminders are off in the demo.')
- modal('Daily reminder','<p>Keep the Karya tab open. If browser notifications are unavailable, the briefing opens when you return. Notifications show counts only.</p>'+field('dailyTime','Local time',storage.dailyTime||'09:00','time')+wrap(btn('Enable reminder','enableBrief()','primary')+btn('Turn off','disableBrief()','btn')))
+ const push=pushReady()
+ modal('Daily reminder',(push?'<p>A phone notification at this time lists tasks due today, overdue tasks and tasks to review, even when Karya is closed. It shows task titles and turns on Browser sync, because the reminder reads your synced tasks.</p>':'<p>Keep the Karya tab open. If browser notifications are unavailable, the briefing opens when you return. Notifications show counts only. Install Karya as an app for phone notifications when it is closed.</p>')+field('dailyTime','Local time',storage.dailyTime||'09:00','time')+(storage.pushOn==='yes'?'<p><small>Phone notifications are on.</small></p>':'')+wrap(btn('Enable reminder','enableBrief()','primary')+btn('Turn off','disableBrief()','btn')))
  window.enableBrief=async()=>{
    if(!val('dailyTime'))return
-   storage.dailyTime=val('dailyTime')
+   const time=val('dailyTime')
+   storage.dailyTime=time
    try{if(window.Notification&&Notification.permission==='default')await Notification.requestPermission()}catch{}
-   closePop();notify('Reminder saved for '+storage.dailyTime)
+   if(push){
+     try{
+       if(Notification.permission!=='granted')throw Error('Allow notifications for Karya in the browser settings.')
+       const sub=await pushSubscription(true)
+       await pushSave({subscription:sub.toJSON(),time,tzo:new Date().getTimezoneOffset()})
+       storage.pushOn='yes'
+       if(storage.syncEnabled!=='yes'){storage.syncEnabled='yes';void syncNow()}
+     }catch(e){closePop();return notify('Phone reminder not set · '+(e.message||'Try again.')+' The in-tab reminder is on.',null,8000)}
+   }
+   closePop();notify((storage.pushOn==='yes'?'Phone reminder':'Reminder')+' saved for '+time)
  }
- window.disableBrief=()=>{storage.removeItem('dailyTime');closePop();notify('Daily reminder off')}
+ window.disableBrief=async()=>{
+   storage.removeItem('dailyTime')
+   if(storage.pushOn==='yes'){
+     storage.removeItem('pushOn')
+     try{const sub=await pushSubscription(false);if(sub){await pushSave({remove:true,endpoint:sub.endpoint}).catch(()=>{});await sub.unsubscribe()}}catch{}
+   }
+   closePop();notify('Daily reminder off')
+ }
 }
 setInterval(briefAlert,60000)
 window.addEventListener('focus',briefAlert)

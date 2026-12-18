@@ -15,6 +15,8 @@ function asset(path,env){
   let content=bin?Uint8Array.from(atob(files[path]),c=>c.charCodeAt(0)):files[path]
   // Capability flag for the client (public/pc.js cloudAI): only a worker with an NVIDIA API key sets it.
   if(path==='/index.html'&&env.NVIDIA_API_KEY)content=content.replace(/<head>|<meta charset=[^>]*>/i,m=>m+'<meta name="karya-ai" content="nvidia">')
+  // Phone reminders (public/dashboard.js): the VAPID public key, only when push can work (D1 + VAPID_PRIVATE_KEY).
+  if(path==='/index.html'&&env.DB&&env.VAPID_PRIVATE_KEY){const key=vapidPublic(env);if(key)content=content.replace(/<head>|<meta charset=[^>]*>/i,m=>m+'<meta name="karya-push" content="'+key+'">')}
   const type=TYPES[path.split('.').pop().toLowerCase()]||(bin?'application/octet-stream':'text/plain;charset=utf-8')
   return new Response(content,{headers:{'Content-Type':type,'Cache-Control':path==='/sw.js'||PUBLIC.test(path)?'no-cache':'private,no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), geolocation=(), microphone=(self)', 'Content-Security-Policy':"default-src 'self'; connect-src 'self' http://127.0.0.1:*; script-src 'self'; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" }})
 }
@@ -123,6 +125,89 @@ function recordsText(text,body){
     if(raw.endsWith('}')){const inner=raw.slice(0,-1).trim();if(inner.startsWith('{')&&inner.endsWith('}'))return inner}
   }
   return JSON.stringify(body.records)
+}
+// ---- Phone reminders: Web Push without a payload, sent by the cron trigger (wrangler.toml [triggers]) ----
+// The phone subscribes (POST /api/push), the cron job finds subscriptions whose local reminder time has passed and, if tasks are due,
+// sends an empty push signed with VAPID (secret VAPID_PRIVATE_KEY, a P-256 JWK). The service worker then asks /api/reminder for
+// the due tasks (from the digest saved at every sync) and shows the notification. No payload means no message encryption to get wrong.
+const PUSH_HOSTS=/^https:\/\/(?:fcm\.googleapis\.com|android\.googleapis\.com|updates\.push\.services\.mozilla\.com|[\w.-]+\.push\.apple\.com|[\w.-]+\.notify\.windows\.com)\//
+const PUSH_PUT='INSERT INTO push(endpoint,user,origin,hh,mm,tzo,next_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET user=excluded.user,origin=excluded.origin,hh=excluded.hh,mm=excluded.mm,tzo=excluded.tzo,next_at=excluded.next_at'
+const PUSH_DUE='SELECT endpoint,user,origin,hh,mm,tzo FROM push WHERE next_at<=? ORDER BY next_at LIMIT 25'
+const DIGEST_PUT='INSERT INTO digest(user,value) VALUES(?,?) ON CONFLICT(user) DO UPDATE SET value=excluded.value',DIGEST_GET='SELECT value FROM digest WHERE user=?'
+const unb64u=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0))
+function vapidJwk(env){try{const k=JSON.parse(env.VAPID_PRIVATE_KEY);return k?.kty==='EC'&&k.crv==='P-256'&&k.d&&k.x&&k.y?k:null}catch{return null}}
+function vapidPublic(env){const k=vapidJwk(env);return k&&b64u(Uint8Array.from([4,...unb64u(k.x),...unb64u(k.y)]))}
+async function vapidAuth(env,endpoint,origin,now){
+  const k=vapidJwk(env),key=await crypto.subtle.importKey('jwk',{kty:'EC',crv:'P-256',x:k.x,y:k.y,d:k.d},{name:'ECDSA',namedCurve:'P-256'},false,['sign'])
+  const part=o=>b64u(enc8.encode(JSON.stringify(o)))
+  const body=part({typ:'JWT',alg:'ES256'})+'.'+part({aud:new URL(endpoint).origin,exp:Math.floor(now/1000)+12*3600,sub:origin})
+  return 'vapid t='+body+'.'+b64u(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},key,enc8.encode(body)))+', k='+vapidPublic(env)
+}
+// Next moment the phone's clock shows hh:mm (tzo = Date#getTimezoneOffset minutes, so local = UTC - tzo).
+function nextAt(now,hh,mm,tzo){
+  const local=now-tzo*60000,d=new Date(local)
+  let at=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),hh,mm)
+  if(at<=local)at+=DAY*1000
+  return at+tzo*60000
+}
+const localDay=(now,tzo)=>new Date(now-tzo*60000).toISOString().slice(0,10)
+// Open tasks with a due date, plus the review count: small enough to read on every reminder (the workspace can be MBs).
+function digestOf(records){
+  const tasks=[];let review=0
+  for(const row of Object.values(records||{})){
+    const t=row?.data
+    if(row?.group!=='tasks'||!t||t.status==='Done')continue
+    if(t.review){review++;continue}
+    if(typeof t.date==='string'&&/^\d{4}-\d\d-\d\d$/.test(t.date))tasks.push({title:String(t.title||'').slice(0,120),owner:String(t.owner||'').slice(0,60),date:t.date})
+  }
+  tasks.sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0)
+  return {tasks:tasks.slice(0,300),review}
+}
+async function digest(env,user){
+  const r=await env.DB.prepare(DIGEST_GET).bind(user).first()
+  if(r)try{return JSON.parse(r.value)}catch{}
+  // First reminder before any sync write: build it once from the stored workspace.
+  const saved=await store(env)?.get('karya/'+encodeURIComponent(user)+'/workspace.json')
+  const d=digestOf(saved?await saved.json():{})
+  await env.DB.prepare(DIGEST_PUT).bind(user,JSON.stringify(d)).run()
+  return d
+}
+const dueOf=(d,today)=>({due:d.tasks.filter(t=>t.date<=today),review:d.review||0})
+async function pushRoute(body,env,user,origin){
+  if(!env.DB||!vapidJwk(env))return json({reason:'push_unavailable'},503)
+  const endpoint=body.subscription?.endpoint??body.endpoint
+  if(typeof endpoint!=='string'||endpoint.length>900||!PUSH_HOSTS.test(endpoint))return json({reason:'endpoint'},400)
+  if(body.remove){await env.DB.prepare('DELETE FROM push WHERE endpoint=? AND user=?').bind(endpoint,user).run();return json({ok:true})}
+  const m=String(body.time||'').match(/^([01]\d|2[0-3]):([0-5]\d)$/),tzo=Number(body.tzo)
+  if(!m||!Number.isInteger(tzo)||Math.abs(tzo)>840)return json({reason:'time'},400)
+  const at=nextAt(Date.now(),Number(m[1]),Number(m[2]),tzo)
+  await env.DB.prepare(PUSH_PUT).bind(endpoint,user,origin,Number(m[1]),Number(m[2]),tzo,at).run()
+  return json({next:at})
+}
+async function reminderRoute(body,env,user){
+  if(!env.DB)return json({reason:'push_unavailable'},503)
+  const tzo=Number.isInteger(body.tzo)&&Math.abs(body.tzo)<=840?body.tzo:0
+  const {due,review}=dueOf(await digest(env,user),body.today&&/^\d{4}-\d\d-\d\d$/.test(body.today)?body.today:localDay(Date.now(),tzo))
+  return json({due:due.slice(0,50),count:due.length,review})
+}
+// Cron: at most 25 subscriptions per run (each is one subrequest). A failed send is retried on the next run; 404/410 = unsubscribed.
+async function sendReminders(env,now=Date.now()){
+  if(!env.DB||!vapidJwk(env))return {sent:0}
+  const {results=[]}=await env.DB.prepare(PUSH_DUE).bind(now).all()
+  const digests=new Map();let sent=0
+  for(const s of results){
+    if(!digests.has(s.user))digests.set(s.user,await digest(env,s.user).catch(()=>({tasks:[],review:0})))
+    const {due,review}=dueOf(digests.get(s.user),localDay(now,s.tzo))
+    const next=()=>env.DB.prepare('UPDATE push SET next_at=? WHERE endpoint=?').bind(nextAt(now+60000,s.hh,s.mm,s.tzo),s.endpoint).run()
+    if(!due.length&&!review){await next();continue}
+    let r
+    try{r=await fetch(s.endpoint,{method:'POST',headers:{authorization:await vapidAuth(env,s.endpoint,s.origin,now),ttl:'43200',urgency:'normal','content-length':'0'}})}
+    catch{continue}
+    if(r.status===404||r.status===410){await env.DB.prepare('DELETE FROM push WHERE endpoint=?').bind(s.endpoint).run();continue}
+    if(r.ok){sent++;await next()}
+    else console.warn('push failed',r.status)
+  }
+  return {sent}
 }
 async function googleRead(path,body,bindings){
   if(!bindings)return json({message:'Drive access unavailable. Check your ChatGPT connection.'},503)
@@ -292,6 +377,7 @@ async function analyze(body,env){
   return json(failed.length?{...report,partial:failed.length}:report)
 }
 export default {
+  async scheduled(event,env,ctx){ctx.waitUntil(sendReminders(env,event.scheduledTime||Date.now()))},
   async fetch(request,env,ctx){
     const url=new URL(request.url)
     const path=url.pathname==='/'?'/index.html':url.pathname
@@ -371,6 +457,8 @@ export default {
       if(!body||typeof body!=='object'||Array.isArray(body))return json({},400)
       if(path==='/api/search'||path==='/api/document')return await googleRead(path,body,ctx.props?.CONNECTORS)
       if(path==='/api/analyze')return await analyze(body,env)
+      if(path==='/api/push')return await pushRoute(body,env,user,url.origin)
+      if(path==='/api/reminder')return await reminderRoute(body,env,user)
       if(path!=='/api/sync')return json({},404)
       const key='karya/'+encodeURIComponent(user)+'/workspace.json'
       const db=store(env)
@@ -397,6 +485,8 @@ export default {
       }
       const onlyIf=body.version?{etagMatches:body.version}:{etagDoesNotMatch:'*'}
       const saved=await db.put(key,recordsText(text,body),{onlyIf})
+      // Reminder digest (due tasks only); a failure here never fails the sync.
+      if(saved&&env.DB&&!env.BUCKET)try{await env.DB.prepare(DIGEST_PUT).bind(user,JSON.stringify(digestOf(body.records))).run()}catch{}
       return saved?json({version:saved.etag}):json({message:'Retrying concurrent changes.'},409)
     }catch(e){return e?.code==='too_large'?tooLarge():json({message:'Connection unavailable. Retry or use local import.'},503)}
   }

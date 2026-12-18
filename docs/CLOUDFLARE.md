@@ -8,6 +8,7 @@ Runs the web app, sync API and ElevenLabs forwarding on the Cloudflare free plan
 | Synced meetings and tasks | D1 (`DB`, database `karya-db`) | 5 GB, 100,000 writes/day; 6 MB workspace |
 | Login | Password + signed `HttpOnly` cookie (365 days), 10 attempts/min per IP (`LOGIN_LIMIT`) | — |
 | Speech | ElevenLabs (your plan's credits) | — |
+| Phone reminders | Web Push + cron trigger (`*/15 * * * *`) | 5 cron triggers per account |
 | Meeting analysis | NVIDIA hosted models (`NVIDIA_API_KEY` secret, build.nvidia.com) | NVIDIA free API rate limits |
 
 Meetings are analysed by **Cloud AI** (NVIDIA-hosted models) by default; the in-browser Rules engine is the automatic fallback. Codex analysis needs a server-side Codex login and is not part of this deployment. Cloudflare Workers AI is not used.
@@ -27,6 +28,15 @@ With the `NVIDIA_API_KEY` secret set, the worker exposes `POST /api/analyze` and
 
 Turn Cloud AI off per browser in Recording settings → **Cloud AI · On/Off**.
 
+## Phone reminders (Web Push)
+
+More → Daily reminder → **Enable reminder** on an installed app (Android Chrome/Edge, desktop browsers, iOS 16.4+ home-screen app) asks for notification permission, subscribes the browser and sends the endpoint, chosen time and time-zone offset to `POST /api/push`. Every 15 minutes the cron trigger runs `scheduled()`: for each subscription whose time has passed it checks the user's reminder digest and, only if tasks are due today, overdue or waiting for review, sends an **empty** push signed with VAPID (ES256 JWT). The service worker then calls `POST /api/reminder` and shows one notification ("Karya · 2 due today · 1 overdue", up to three task titles); a tap opens the daily briefing. No payload means no message encryption.
+
+- The digest (open dated tasks and the review count, at most 300 tasks) is written at every successful sync, so reminders need Browser sync; enabling a phone reminder turns it on.
+- Subscriptions are accepted only for the browser push services (FCM, Mozilla, Apple, Windows). A 404/410 from the push service removes the subscription; other failures are retried on the next run. Turning the reminder off unsubscribes.
+- Tables: `push` and `digest` (`migrations/0003_push.sql`). The page gets `<meta name="karya-push">` (VAPID public key) only when `DB` and `VAPID_PRIVATE_KEY` exist; otherwise the old in-tab reminder is used.
+- Create the key once: `node -e "crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign']).then(k=>crypto.subtle.exportKey('jwk',k.privateKey)).then(j=>console.log(JSON.stringify(j)))" | npx wrangler secret put VAPID_PRIVATE_KEY`. Changing it invalidates every subscription (each phone must enable the reminder again).
+
 ## Deploy
 
 ```sh
@@ -38,6 +48,7 @@ npx wrangler secret put KARYA_PASSWORD             # login password
 npx wrangler secret put KARYA_SESSION_SECRET       # long random string
 npx wrangler secret put ELEVENLABS_API_KEY         # needs Speech-to-Text permission
 npx wrangler secret put NVIDIA_API_KEY             # Cloud AI meeting analysis (build.nvidia.com)
+npx wrangler secret put VAPID_PRIVATE_KEY          # phone reminders: P-256 private key as JWK JSON (see below)
 npx wrangler deploy
 ```
 
