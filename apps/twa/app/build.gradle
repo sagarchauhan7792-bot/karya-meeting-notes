@@ -1,0 +1,48 @@
+// Karya for Android: a Trusted Web Activity that opens the live site full screen (no browser bar once
+// https://karya.sagarchauhan7792.workers.dev/.well-known/assetlinks.json lists this signing key). Built and signed by .github/workflows/android.yml.
+plugins {
+    id 'com.android.application'
+}
+
+def env = System.getenv()
+
+android {
+    namespace 'app.karya.meeting'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'app.karya.meeting'
+        minSdk 23
+        targetSdk 35
+        versionCode((env.VERSION_CODE ?: '1') as int)
+        versionName env.VERSION_NAME ?: '1.0'
+    }
+
+    signingConfigs {
+        release {
+            if (env.KEYSTORE_PATH) {
+                storeFile file(env.KEYSTORE_PATH)
+                storeType 'pkcs12'
+                storePassword env.KEYSTORE_PASSWORD
+                keyAlias 'karya'
+                keyPassword env.KEYSTORE_PASSWORD
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (env.KEYSTORE_PATH) signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+}

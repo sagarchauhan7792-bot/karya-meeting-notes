@@ -517,3 +517,12 @@ test('push: cron sends a VAPID-signed empty push only when tasks are due, schedu
  add(FCM,now-1);await worker.scheduled({scheduledTime:now},config,{waitUntil:p=>jobs.push(p)});await Promise.all(jobs)
  assert.equal(db.push.get(FCM).next_at,now-1,'retried next run')
 })
+test('Android asset links: public JSON with the configured package and key, 404 when not configured',async()=>{
+ const fp=Array.from({length:32},(_,i)=>i.toString(16).padStart(2,'0').toUpperCase()).join(':')
+ const config={...pw,ANDROID_PACKAGE:'app.karya.meeting',ANDROID_CERT_SHA256:fp}
+ const r=await worker.fetch(new Request(origin+'/.well-known/assetlinks.json'),config,{})
+ assert.equal(r.status,200);assert.match(r.headers.get('content-type'),/application\/json/)
+ assert.deepEqual(await r.json(),[{relation:['delegate_permission/common.handle_all_urls'],target:{namespace:'android_app',package_name:'app.karya.meeting',sha256_cert_fingerprints:[fp]}}])
+ assert.equal((await worker.fetch(new Request(origin+'/.well-known/assetlinks.json'),pw,{})).status,404)
+ assert.equal((await worker.fetch(new Request(origin+'/.well-known/assetlinks.json'),{...config,ANDROID_CERT_SHA256:'bad'},{})).status,404)
+})

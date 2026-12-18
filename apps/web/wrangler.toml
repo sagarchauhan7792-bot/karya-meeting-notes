@@ -9,6 +9,11 @@ workers_dev = true
 [build]
 command = "node scripts/embed.mjs"
 
+# Android app (apps/twa): served as /.well-known/assetlinks.json so the APK opens full screen. Public values, not secrets.
+[vars]
+ANDROID_PACKAGE = "app.karya.meeting"
+ANDROID_CERT_SHA256 = "D9:68:83:72:9C:23:F9:59:51:F3:3F:A2:4F:BF:AC:76:64:8C:7C:CE:40:FE:43:75:6A:05:BA:2E:F3:40:CC:95"
+
 # Synced workspace (strongly consistent, atomic compare-and-set). Schema: migrations/0001_init.sql
 #   npx wrangler d1 migrations apply karya-db --remote
 [[d1_databases]]

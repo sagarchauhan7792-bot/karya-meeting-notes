@@ -1,0 +1,66 @@
+name: Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'apps/twa/**'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Restore signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          test -n "$KEYSTORE_B64" || { echo "Missing ANDROID_KEYSTORE_B64 secret"; exit 1; }
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/karya.p12"
+
+      - name: Build signed APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/karya.p12
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+        run: gradle -p apps/twa assembleRelease --no-daemon
+
+      - name: Check signature
+        run: |
+          APK=apps/twa/app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner verify --print-certs "$APK" | grep -i 'SHA-256'
+          cp "$APK" Karya.apk
+          rm -f "$RUNNER_TEMP/karya.p12"
+
+      - name: Publish on the android-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="Karya for Android 1.0.${{ github.run_number }} (build from ${GITHUB_SHA::7}). Install Karya.apk, open it and sign in once."
+          if gh release view android-latest >/dev/null 2>&1; then
+            gh release upload android-latest Karya.apk --clobber
+            gh release edit android-latest --notes "$NOTES" --target "$GITHUB_SHA"
+          else
+            gh release create android-latest Karya.apk --title "Karya for Android" --notes "$NOTES" --target "$GITHUB_SHA" --latest
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Karya-apk
+          path: Karya.apk
+          retention-days: 30

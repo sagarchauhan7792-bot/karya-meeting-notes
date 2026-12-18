@@ -385,6 +385,11 @@ export default {
     // Fail closed: a Cloudflare deployment (D1/KV/AI bound, no Sites bucket) without a password must not trust the Sites identity header.
     if(!locked&&!env.BUCKET&&(env.DB||env.KARYA_KV||env.NVIDIA_API_KEY))return new Response('Server not configured',{status:503})
     const get=request.method==='GET'||request.method==='HEAD',file=r=>request.method==='HEAD'?new Response(null,r):r
+    // Digital Asset Links for the Android app (apps/twa): public, so Android can verify the APK's signing key without a login.
+    if(path==='/.well-known/assetlinks.json'&&get){
+      if(!env.ANDROID_PACKAGE||!/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(env.ANDROID_CERT_SHA256||''))return new Response('Not found',{status:404})
+      return file(Response.json([{relation:['delegate_permission/common.handle_all_urls'],target:{namespace:'android_app',package_name:env.ANDROID_PACKAGE,sha256_cert_fingerprints:[env.ANDROID_CERT_SHA256]}}],{headers:{'Cache-Control':'public, max-age=3600'}}))
+    }
     // Share target POST without the service worker (first open, or the browser bypassed it): nothing is stored, the app explains.
     if(path==='/share'&&request.method==='POST')return Response.redirect(url.origin+'/?action=share&error=1',303)
     if(locked){
