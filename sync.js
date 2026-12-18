@@ -1,4 +1,30 @@
 const syncGroups=['meetings','tasks']
+// The last synced state is kept as one short hash per record, not a second full copy of the workspace:
+// localStorage holds about 5.2 million characters per site, and two copies halved the room for meetings.
+function syncHash(s){
+  let a=0xdeadbeef,b=0x41c6ce57
+  for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);a=Math.imul(a^c,2654435761);b=Math.imul(b^c,1597334677)}
+  a=Math.imul(a^(a>>>16),2246822507)^Math.imul(b^(b>>>13),3266489909)
+  b=Math.imul(b^(b>>>16),2246822507)^Math.imul(a^(a>>>13),3266489909)
+  return (b>>>0).toString(36)+'.'+(a>>>0).toString(36)
+}
+// Accepts a hash or a record (older versions stored full records as the base).
+const rowHash=v=>v===undefined||v===null?undefined:typeof v==='string'?v:syncHash(JSON.stringify(v))
+// Placeholder for a record that must count as unchanged since the last sync (a meeting still being processed here).
+const SYNCED={}
+function syncBase(){
+  let saved
+  try{saved=JSON.parse(storage.syncBase||'{}')}catch{saved={}}
+  return Object.fromEntries(Object.entries(saved&&typeof saved==='object'?saved:{}).map(([k,v])=>[k,rowHash(v)]))
+}
+// Characters used by this site in localStorage (keys and values), and the browser's usual limit.
+const STORAGE_LIMIT=5200000
+function storageUsed(){let n=0;try{for(let i=0;i<storage.length;i++){const k=storage.key(i);n+=k.length+(storage.getItem(k)||'').length}}catch{}return n}
+function storageLine(){
+  if(demo)return ''
+  const used=storageUsed(),pct=Math.round(used*100/STORAGE_LIMIT),mb=x=>(x/1e6).toFixed(1)
+  return 'Device storage: '+mb(used)+' of about '+mb(STORAGE_LIMIT)+' million characters ('+pct+'%).'+(pct>=80?' Almost full: export a backup, then delete old meetings.':'')
+}
 let syncing=false
 let syncMessage='',syncLimit=Infinity
 function snapshot(){
@@ -36,7 +62,7 @@ async function sendSync(payload){
 function syncView(){
   if(demo)return notify('Sync is off in the demo.')
   const on=storage.syncEnabled==='yes'
-  modal('Browser sync','<p>Sync meetings, transcripts and tasks between signed-in browsers. Recordings and private notes stay local. Non-private brain dumps sync as meetings. Use Transfer devices for the Android APK.</p><p>Edits and deletions sync while Karya is open. Simultaneous edits are saved as two copies for review. Turning sync off leaves existing cloud data in place.</p><small id="syncStatus">'+esc(syncMessage||storage.lastKaryaSync||'Waiting for first sync')+'</small>'+wrap(btn(on?'Turn off':'Enable sync','toggleSync()','primary')+(on?btn('Sync now','syncNow()','btn'):'')))
+  modal('Browser sync','<p>Sync meetings, transcripts and tasks between signed-in browsers. Recordings and private notes stay local. Non-private brain dumps sync as meetings. Use Transfer devices for the Android APK.</p><p>Edits and deletions sync while Karya is open. Simultaneous edits are saved as two copies for review. Turning sync off leaves existing cloud data in place.</p><small id="syncStatus">'+esc(syncMessage||storage.lastKaryaSync||'Waiting for first sync')+'</small><p><small id="storageUse">'+esc(storageLine())+'</small></p>'+wrap(btn(on?'Turn off':'Enable sync','toggleSync()','primary')+(on?btn('Sync now','syncNow()','btn'):'')))
 }
 function toggleSync(){
   if(syncing)return notify('Wait for sync to finish.')
@@ -58,12 +84,12 @@ function mergeRecords(base,current,cloud){
   const merged={...cloud}
   for(const [key,row] of Object.entries(cloud))if(!validRow(key,row))throw Error('Invalid cloud record')
   for(const key of new Set([...Object.keys(base),...Object.keys(current)])){
-    const before=JSON.stringify(base[key])
-    const here=JSON.stringify(current[key])
-    const there=JSON.stringify(cloud[key])
+    const before=rowHash(base[key])
+    const here=current[key]===SYNCED?before:rowHash(current[key])
+    const there=rowHash(cloud[key])
     if(here===there)continue
     if(here===before){
-      if(!cloud[key]&&meet(key)?.media)merged[key]=current[key]
+      if(!cloud[key]&&current[key]!==SYNCED&&meet(key)?.media)merged[key]=current[key]
       continue
     }
     if(there!==before&&cloud[key]){
@@ -90,7 +116,7 @@ async function syncNow(){
   if(JSON.stringify(snapshot()).length>=syncLimit){syncMessage='Sync paused. Workspace too large. Export a backup, then delete old meetings.';if($('syncStatus'))$('syncStatus').textContent=syncMessage;return}
   syncing=true
   try{
-    const base=JSON.parse(storage.syncBase||'{}')
+    const base=syncBase()
     const cloud=await sendSync({read:true})
     if(syncBusy())return
     if(p.open&&!$('syncStatus'))return
@@ -99,7 +125,7 @@ async function syncNow(){
     // A failed local upload must not erase an earlier synced copy or block unrelated work.
     const untouched=JSON.stringify(current)
     for(const id of paused.keys()){
-      if(base[id])current[id]=base[id]
+      if(base[id])current[id]=SYNCED
       else delete current[id]
     }
     const merged=mergeRecords(base,current,cloud.records)
@@ -123,7 +149,7 @@ async function syncNow(){
       render()
     }
     applyRoster(merged.roster)
-    storage.syncBase=serialized
+    storage.syncBase=JSON.stringify(Object.fromEntries(Object.entries(merged).map(([k,v])=>[k,rowHash(v)])))
     syncMessage=storage.lastKaryaSync='Synced '+new Date().toLocaleString()
   }catch(e){syncMessage='Sync paused. '+e.message}
   finally{syncing=false;if(page==='Home'&&relayWaiting().length&&!active)render();if($('syncStatus'))$('syncStatus').textContent=syncMessage}
@@ -177,7 +203,7 @@ function relayBanner(){
  const fail=failed.length?btn(failed.length+' · Analysis failed · Open to retry',"meeting('"+failed[0].id+"')",'notice wide'):''
  if(!rows.length)return fail
  let sent=false
- try{const base=JSON.parse(storage.syncBase||'{}');sent=rows.every(m=>base[m.id]?.data.relay==='pending')}catch{}
+ try{const base=syncBase(),now=snapshot();sent=rows.every(m=>!!base[m.id]&&base[m.id]===rowHash(now[m.id]))}catch{}
  const label=storage.syncEnabled!=='yes'?'Sync off':syncMessage.startsWith('Sync paused')?'Sync paused':sent?'Waiting for PC':'Waiting for sync'
  return fail+btn(rows.length+' · '+label+' · Phone & PC','relayView()','notice wide')
 }
