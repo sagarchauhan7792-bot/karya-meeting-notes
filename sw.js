@@ -50,3 +50,27 @@ self.addEventListener('fetch',e=>{
   if(r.mode==='navigate')return u.pathname==='/'||u.pathname==='/index.html'?e.respondWith(page(e)):undefined
   e.respondWith(caches.open(CACHE).then(async c=>await c.match(r)||put(c,r,await fetch(r))))
 })
+
+// Phone reminder (worker cron sends an empty push): fetch today's due tasks, then show one notification. A tap opens the daily briefing.
+const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
+async function reminder(){
+  let title='Karya · Daily briefing',body='Open Karya to see what is due today.'
+  try{
+    const r=await fetch('/api/reminder',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({today:today(),tzo:new Date().getTimezoneOffset()}),redirect:'manual'})
+    if(r.ok){
+      const d=await r.json(),t=today(),late=d.due.filter(x=>x.date<t).length,now=d.count-late
+      title='Karya · '+[now?now+' due today':'',late?late+' overdue':'',d.review?d.review+' to review':''].filter(Boolean).join(' · ')
+      body=d.due.slice(0,3).map(x=>'• '+x.title+(x.owner?' ('+x.owner+')':'')).join('\n')+(d.count>3?'\n+'+(d.count-3)+' more':'')||'Tasks are waiting for an owner.'
+    }
+  }catch{}
+  await self.registration.showNotification(title,{body,tag:'karya-brief',icon:'/icon-192.png',badge:'/icon-192.png',data:{url:'/?action=brief'}})
+}
+self.addEventListener('push',e=>e.waitUntil(reminder()))
+self.addEventListener('notificationclick',e=>{
+  e.notification.close()
+  e.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(cs=>{
+    const open=cs.find(c=>new URL(c.url).origin===location.origin)
+    if(open){open.postMessage({type:'brief'});return open.focus()}
+    return self.clients.openWindow('/?action=brief')
+  }))
+})
