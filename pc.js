@@ -150,10 +150,10 @@ async function pcReport(m){
  if(data.tasks.length&&!report.tasks.length)throw Error('No task matched the original transcript. Review the source.')
  return report
 }
-// Cloud AI: Workers AI via /api/analyze. The Cloudflare worker adds <meta name=karya-ai> to index.html only when its AI binding exists,
+// Cloud AI: NVIDIA-hosted models via /api/analyze. The Cloudflare worker adds <meta name=karya-ai> to index.html only when NVIDIA_API_KEY is set,
 // so GitHub Pages, the local preview and the Sites deployment never call it. Default engine there unless switched off.
 function cloudAI(){return !demo&&storage.cloudAI!=='off'&&!!document.querySelector('meta[name="karya-ai"]')}
-const cloudReasons={limit:'Cloud AI daily limit reached. Try after it resets.',ai_unavailable:'Cloud AI is not configured on this server.',format:'Cloud AI returned unreadable output.',model:'Cloud AI model error.',too_long:'Over 120,000 characters. Split the transcript.'}
+const cloudReasons={limit:'Cloud AI is busy or rate-limited. Retry in a few minutes.',key:'Cloud AI key is invalid or expired. Update NVIDIA_API_KEY.',ai_unavailable:'Cloud AI is not configured on this server.',format:'Cloud AI returned unreadable output.',model:'Cloud AI model error.',too_long:'Over 120,000 characters. Split the transcript.'}
 async function cloudReport(m){
  const context=meetingContext(m)
  let r

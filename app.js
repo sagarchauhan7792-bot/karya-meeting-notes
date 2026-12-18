@@ -190,7 +190,7 @@ window.reanalyse=id=>{
  if(!m.text?.trim())return notify('No transcript to analyse. Add or attach one first.')
  if(['audio','sending','text'].includes(m.job))return notify(m.job==='sending'?'This meeting is being transcribed. Try again when it finishes.':'This meeting is already queued for analysis.')
  if(m.relay==='pending')return notify('This meeting is waiting for your PC (Phone & PC relay).')
- const where=pcEnabled()?'OpenAI via Codex':cloudAI()?'Cloud AI (Cloudflare Workers AI)':''
+ const where=pcEnabled()?'OpenAI via Codex':cloudAI()?'Cloud AI (NVIDIA)':''
  if(where&&!confirm('Re-analyse this transcript? The transcript text (never audio) is sent to '+where+'. Tasks you edited stay.'))return
  try{writeDb({...db,meetings:db.meetings.map(x=>x.id===id?{...x,job:'text',error:''}:x)})}catch{return notify('Storage full. Export your backup before continuing.')}
  closePop();notify('Re-analysing · '+(m.title||'meeting')+(where?' · '+where:''));void drain()
