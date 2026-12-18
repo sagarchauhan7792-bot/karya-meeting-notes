@@ -9,20 +9,34 @@ const pw={KARYA_PASSWORD:'pw',KARYA_SESSION_SECRET:'s'}
 const signIn=async(config,headers={})=>worker.fetch(new Request(origin+'/login',{method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded',...headers},body:'password='+encodeURIComponent(config.KARYA_PASSWORD)}),config,{})
 const cookie=(await signIn(pw)).headers.get('set-cookie').split(';')[0]
 // Fake D1 over a Map, honoring exactly the SQL in worker/api.js; each statement is atomic, awaits interleave like concurrent requests.
-function d1(rows=new Map()){
+// parts: key -> [{n,etag,value}] (workspace_part). batch() runs its statements together after one await, like a D1 transaction.
+function d1(rows=new Map(),parts=new Map()){
+ const owns=(k,etag)=>rows.get(k)?.etag===etag
  const sql=[
   [/^SELECT etag,value FROM workspace WHERE key=\?$/,([k])=>({first:rows.has(k)?{...rows.get(k)}:null})],
+  [/^SELECT value FROM workspace_part WHERE key=\? AND etag=\(SELECT etag FROM workspace WHERE key=\?\) ORDER BY n$/,([k])=>({results:(parts.get(k)||[]).filter(p=>owns(k,p.etag)).sort((a,b)=>a.n-b.n).map(p=>({value:p.value}))})],
   [/^SELECT 1 AS x FROM workspace WHERE key=\?$/,([k])=>({first:rows.has(k)?{x:1}:null})],
   [/^INSERT INTO workspace\(key,etag,value\) VALUES\(\?,\?,\?\) ON CONFLICT\(key\) DO NOTHING$/,([k,etag,value])=>{if(rows.has(k))return {changes:0};rows.set(k,{etag,value});return {changes:1}}],
-  [/^UPDATE workspace SET value=\?,etag=\? WHERE key=\? AND etag=\?$/,([value,etag,k,old])=>{if(rows.get(k)?.etag!==old)return {changes:0};rows.set(k,{etag,value});return {changes:1}}]
+  [/^UPDATE workspace SET value=\?,etag=\? WHERE key=\? AND etag=\?$/,([value,etag,k,old])=>{if(rows.get(k)?.etag!==old)return {changes:0};rows.set(k,{etag,value});return {changes:1}}],
+  [/^DELETE FROM workspace_part WHERE key=\? AND \(SELECT etag FROM workspace WHERE key=\?\)=\?$/,([k,k2,etag])=>{if(!owns(k2,etag))return {changes:0};const n=parts.get(k)?.length||0;parts.delete(k);return {changes:n}}],
+  [/^INSERT INTO workspace_part\(key,n,etag,value\) SELECT \?,\?,\?,\? WHERE \(SELECT etag FROM workspace WHERE key=\?\)=\?$/,([k,n,etag,value,k2,e2])=>{if(!owns(k2,e2))return {changes:0};const list=parts.get(k)||[];if(list.some(p=>p.n===n))throw Error('UNIQUE constraint failed');list.push({n,etag,value});parts.set(k,list);return {changes:1}}]
  ]
- return {rows,prepare(q){
+ const big=a=>{if(a.some(v=>typeof v==='string'&&Buffer.byteLength(v)>2000000))throw Error('string or blob too big: SQLITE_TOOBIG')}
+ const result=r=>({success:true,results:r.results||(r.first?[r.first]:[]),meta:{changes:r.changes??0}})
+ return {rows,parts,prepare(q){
   const op=sql.find(([re])=>re.test(q))?.[1]
   if(!op)throw Error('unexpected SQL '+q)
   return {bind:(...a)=>{
-   const exec=async()=>{await new Promise(r=>setTimeout(r,1));if(a.some(v=>typeof v==='string'&&Buffer.byteLength(v)>2000000))throw Error('string or blob too big: SQLITE_TOOBIG');return op(a)}
-   return {async first(){return (await exec()).first??null},async run(){const r=await exec();return {success:true,meta:{changes:r.changes??0}}}}
+   const exec=async()=>{await new Promise(r=>setTimeout(r,1));big(a);return op(a)}
+   return {op,a,async first(){return (await exec()).first??null},async run(){return result(await exec())},async all(){return result(await exec())}}
   }}
+ },async batch(list){
+  await new Promise(r=>setTimeout(r,1))
+  for(const st of list)big(st.a)
+  // All or nothing, like a transaction: undo on error.
+  const saved=new Map([...rows].map(([k,v])=>[k,{...v}])),savedParts=new Map([...parts].map(([k,v])=>[k,v.map(p=>({...p}))]))
+  try{return list.map(st=>result(st.op(st.a)))}
+  catch(e){rows.clear();for(const [k,v] of saved)rows.set(k,v);parts.clear();for(const [k,v] of savedParts)parts.set(k,v);throw e}
  }}
 }
 const kvOf=(data=new Map())=>({data,async getWithMetadata(k){const v=data.get(k);return v?{value:v.value,metadata:v.metadata}:{value:null,metadata:null}},async put(k,value,{metadata}){data.set(k,{value,metadata})}})
@@ -151,8 +165,37 @@ test('D1 sync: atomic first write, stale etag 409, raw stored JSON returned, siz
  const r=await call('/api/sync','{"read":true}',{cookie},config)
  assert.equal(await r.text(),'{"version":"e\\"1","records":{ "x" :  {"group":"tasks"} }}')
  assert.equal(r.headers.get('content-type'),'application/json');assert.equal(r.headers.get('cache-control'),'private, no-store')
- const big=await call('/api/sync',JSON.stringify({records:{},pad:'x'.repeat(1900001)}),{cookie},config)
+ const big=await call('/api/sync',JSON.stringify({records:{},pad:'x'.repeat(6000001)}),{cookie},config)
  assert.equal(big.status,413);assert.deepEqual(await big.json(),{error:'Workspace too large'})
+})
+test('D1 sync: workspaces over one row are split into parts atomically; raw records text stored as sent',async()=>{
+ const db=d1(),config={...pw,DB:db},key='karya/owner/workspace.json'
+ const ids=Array.from({length:4},(_,i)=>'11111111-2222-4333-8444-55555555555'+i)
+ // ~4 MB: emoji-only transcripts (surrogate pairs at every possible cut), Devanagari (3 bytes each) and ASCII.
+ const text=i=>i%2?'😀'.repeat(300001):i?'क'.repeat(300000):'Neha kal draft bhejegi. '.repeat(40000)
+ const records=Object.fromEntries(ids.map((id,i)=>[id,{group:'meetings',data:{id,title:'M'+i,text:text(i)}}]))
+ const sent=JSON.stringify({records})
+ const first=await call('/api/sync',sent,{cookie},config)
+ assert.equal(first.status,200)
+ const {version}=await first.json()
+ assert(db.parts.get(key).length>=2,'stored in several rows')
+ for(const v of [db.rows.get(key).value,...db.parts.get(key).map(p=>p.value)])assert(Buffer.byteLength(v)<=2000000&&!/^[\uDC00-\uDFFF]/.test(v)&&!/[\uD800-\uDBFF]$/.test(v),'part within one row, surrogate pairs kept whole')
+ const read=async()=>JSON.parse(await (await call('/api/sync','{"read":true}',{cookie},config)).text())
+ let got=await read()
+ assert.equal(got.version,version);assert.deepEqual(got.records,records)
+ // Stored exactly as sent: the bytes after "records": (no re-stringify).
+ assert.equal(db.rows.get(key).value+db.parts.get(key).map(p=>p.value).join(''),sent.slice(11,-1))
+ // A stale write changes nothing, a winning smaller write drops the old parts.
+ assert.equal((await call('/api/sync',JSON.stringify({version:'stale',records:{}}),{cookie},config)).status,409)
+ assert.deepEqual((await read()).records,records)
+ const small={[ids[2]]:records[ids[2]]}
+ const next=await call('/api/sync',JSON.stringify({version,records:small}),{cookie},config)
+ assert.equal(next.status,200)
+ got=await read();assert.deepEqual(got.records,small);assert.equal(got.version,(await next.json()).version)
+ assert.equal(db.parts.has(key),false)
+ // Other key orders or extra keys are re-serialized instead of sliced.
+ const odd=await call('/api/sync',JSON.stringify({records:{},version:got.version}),{cookie},config)
+ assert.equal(odd.status,200);assert.equal(db.rows.get(key).value,'{}')
 })
 test('D1 sync: KV workspace migrated on first use, then updated with its etag',async()=>{
  const key='karya/owner/workspace.json',value='{"roster":{"group":"settings","data":{"id":"roster","teamList":"Neha"}}}'

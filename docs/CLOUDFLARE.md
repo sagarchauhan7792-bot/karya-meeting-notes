@@ -5,7 +5,7 @@ Runs the web app, sync API and ElevenLabs forwarding on the Cloudflare free plan
 | Part | Service | Free limit |
 | --- | --- | --- |
 | Web app + API | Cloudflare Workers | 100,000 requests/day, 100 MB uploads |
-| Synced meetings and tasks | D1 (`DB`, database `karya-db`) | 5 GB, 100,000 writes/day; 1.9 MB workspace |
+| Synced meetings and tasks | D1 (`DB`, database `karya-db`) | 5 GB, 100,000 writes/day; 6 MB workspace |
 | Login | Password + signed `HttpOnly` cookie (365 days), 10 attempts/min per IP (`LOGIN_LIMIT`) | — |
 | Speech | ElevenLabs (your plan's credits) | — |
 | Meeting analysis | NVIDIA hosted models (`NVIDIA_API_KEY` secret, build.nvidia.com) | NVIDIA free API rate limits |
@@ -33,7 +33,7 @@ Turn Cloud AI off per browser in Recording settings → **Cloud AI · On/Off**.
 cd apps/web
 npx wrangler login
 npx wrangler d1 create karya-db                    # put the database_id in wrangler.toml
-npx wrangler d1 migrations apply karya-db --remote # creates the workspace table (migrations/0001_init.sql)
+npx wrangler d1 migrations apply karya-db --remote # creates the workspace tables (migrations/)
 npx wrangler secret put KARYA_PASSWORD             # login password
 npx wrangler secret put KARYA_SESSION_SECRET       # long random string
 npx wrangler secret put ELEVENLABS_API_KEY         # needs Speech-to-Text permission
@@ -47,7 +47,11 @@ npx wrangler deploy
 
 The workspace is one row per user in D1: `workspace(key TEXT PRIMARY KEY, etag TEXT NOT NULL, value TEXT NOT NULL)` (`migrations/0001_init.sql`). D1 is strongly consistent and each write is one atomic statement: a first write is `INSERT … ON CONFLICT(key) DO NOTHING`, later writes are `UPDATE … WHERE key=? AND etag=?`; when no row changes the API returns 409 and the browser re-reads and retries, so concurrent devices never overwrite each other silently. Reads return the stored JSON as is (no re-parse, for the 10 ms CPU limit).
 
-A D1 row holds at most 2,000,000 bytes, so `/api/sync` accepts at most 1,900,000 bytes in D1 mode and returns 413 `{error:"Workspace too large"}` above that.
+A D1 row holds at most 2,000,000 bytes, so the workspace text is split into parts of at most 600,000 characters: part 0 stays in `workspace.value`, the rest go to `workspace_part(key, n, etag, value)` (`migrations/0002_parts.sql`), tagged with the etag of the write that made them. Each write is one D1 batch (a transaction): the etag check, deleting the old parts and inserting the new ones (only if the etag check won) succeed or fail together. Reads fetch the row and its parts in one batch.
+
+`/api/sync` accepts at most 6,000,000 bytes in D1 mode (413 `{error:"Workspace too large"}` above that). To stay within the free plan's 10 ms CPU, the server parses the body once to validate it and then stores the records text exactly as sent instead of re-serializing it.
+
+**On the device**, localStorage holds about 5.2 million characters per site. The browser keeps one short hash per record as its last synced state (earlier versions kept a second full copy, which halved the room). Browser sync shows how much device storage is used and warns at 80%.
 
 **Migration from KV.** Earlier deployments stored the workspace in Workers KV (`KARYA_KV`, key `karya/owner/workspace.json`). While `KARYA_KV` is still bound, the first read or write that finds no D1 row copies the KV value and its etag into D1 (`INSERT … ON CONFLICT DO NOTHING`), so existing devices keep their version and continue. KV is never written again. After every device has synced once, the `[[kv_namespaces]]` block can be removed.
 

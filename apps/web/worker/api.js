@@ -2,7 +2,7 @@ const id='connector_5f3c8c41a1e54ad7a76272c89e2554fa'
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'private, no-store'}})
 // Bytes. Below the 4,000,000 byte store limit (services/queue.mjs) so server-added Codex output still fits.
 // D1: a row (key+etag+value) may hold at most 2,000,000 bytes.
-const LIMIT=3800000,D1_LIMIT=1900000,tooLarge=()=>json({error:'Workspace too large'},413)
+const LIMIT=3800000,D1_LIMIT=6000000,tooLarge=()=>json({error:'Workspace too large'},413)
 // Cloudflare deployment: password login (KARYA_PASSWORD + KARYA_SESSION_SECRET secrets) and D1 storage (DB; KARYA_KV is migrated once).
 // When KARYA_PASSWORD is set, the Sites identity header is ignored so it cannot be spoofed.
 const DAY=86400,SESSION=365*DAY,enc8=new TextEncoder()
@@ -53,27 +53,45 @@ async function login(request,env,url){
 // Workspace store: the subset of the R2 bucket API used below (get → {etag,text,json}; put with onlyIf etagMatches / etagDoesNotMatch:'*').
 // Sites: env.BUCKET (R2). Cloudflare: env.DB (D1, atomic compare-and-set; migrations/0001_init.sql), copying a legacy KARYA_KV value on first use.
 const GET='SELECT etag,value FROM workspace WHERE key=?',ADD='INSERT INTO workspace(key,etag,value) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING'
+// A D1 row holds at most 2,000,000 bytes, so the workspace text is split into parts of at most PART UTF-16 units (≤ 3 UTF-8 bytes each).
+// Part 0 stays in workspace.value; parts 1.. live in workspace_part (migrations/0002_parts.sql), tagged with the etag of the write that made them.
+// Every write is one D1 batch (a transaction): the etag check, deleting old parts and adding new ones succeed or fail together.
+const PART=600000,OWNS='(SELECT etag FROM workspace WHERE key=?)=?'
+const PARTS='SELECT value FROM workspace_part WHERE key=? AND etag=(SELECT etag FROM workspace WHERE key=?) ORDER BY n'
+const DROP='DELETE FROM workspace_part WHERE key=? AND '+OWNS,PUT_PART='INSERT INTO workspace_part(key,n,etag,value) SELECT ?,?,?,? WHERE '+OWNS
+function split(text){
+  const out=[]
+  // Never cut between the two halves of a surrogate pair (D1 would store a replacement character).
+  for(let i=0;i<text.length;){let e=Math.min(i+PART,text.length);if(e<text.length&&/[\uDC00-\uDFFF]/.test(text[e]))e--;out.push(text.slice(i,e));i=e}
+  return out.length?out:['']
+}
 function store(env){
   if(env.BUCKET)return env.BUCKET
   const db=env.DB,kv=env.KARYA_KV
   if(!db)return kv&&legacy(kv)
-  const row=r=>r&&{etag:r.etag,text:async()=>r.value,json:async()=>JSON.parse(r.value)}
+  const row=(r,value)=>r&&{etag:r.etag,text:async()=>value,json:async()=>JSON.parse(value)}
+  async function read(key){
+    const [head,parts]=await db.batch([db.prepare(GET).bind(key),db.prepare(PARTS).bind(key,key)])
+    const r=head.results?.[0]
+    return r&&row(r,r.value+(parts.results||[]).map(x=>x.value).join(''))
+  }
   async function migrate(key){
     const {value,metadata}=await kv.getWithMetadata(key,'text')
     if(value!==null)await db.prepare(ADD).bind(key,metadata?.etag||'0',value).run()
   }
   return {
     async get(key){
-      let r=await db.prepare(GET).bind(key).first()
-      if(!r&&kv){await migrate(key);r=await db.prepare(GET).bind(key).first()}
-      return row(r)
+      let r=await read(key)
+      if(!r&&kv){await migrate(key);r=await read(key)}
+      return r
     },
     async put(key,value,{onlyIf}={}){
       if(kv&&!await db.prepare('SELECT 1 AS x FROM workspace WHERE key=?').bind(key).first())await migrate(key)
-      const etag=crypto.randomUUID()
-      const r=await (onlyIf?.etagMatches?db.prepare('UPDATE workspace SET value=?,etag=? WHERE key=? AND etag=?').bind(value,etag,key,onlyIf.etagMatches):db.prepare(ADD).bind(key,etag,value)).run()
+      const etag=crypto.randomUUID(),[first,...rest]=split(value)
+      const head=onlyIf?.etagMatches?db.prepare('UPDATE workspace SET value=?,etag=? WHERE key=? AND etag=?').bind(first,etag,key,onlyIf.etagMatches):db.prepare(ADD).bind(key,etag,first)
+      const r=await db.batch([head,db.prepare(DROP).bind(key,key,etag),...rest.map((v,i)=>db.prepare(PUT_PART).bind(key,i+1,etag,v,key,etag))])
         .catch(e=>{throw /too ?big|TOOBIG/i.test(e?.message)?Object.assign(Error('Workspace too large'),{code:'too_large'}):e})
-      return r.meta.changes?{etag}:null
+      return r[0].meta.changes?{etag}:null
     }
   }
 }
@@ -94,6 +112,17 @@ function legacy(kv){
       return {etag:next}
     }
   }
+}
+// The records JSON exactly as sent, without re-stringifying several MB (10 ms CPU on the free plan). The browser sends
+// JSON.stringify({version,records}): when "records" is the last key and the only other key is a primitive version, the first
+// '"records":' in the text is that key (a quote inside a JSON string is always escaped). Anything else is re-serialized.
+function recordsText(text,body){
+  const keys=Object.keys(body)
+  if(keys.at(-1)==='records'&&keys.every(k=>k==='records'||k==='version'&&(body.version===null||typeof body.version!=='object'))){
+    const i=text.indexOf('"records":'),raw=i<0?'':text.slice(i+10).trim()
+    if(raw.endsWith('}')){const inner=raw.slice(0,-1).trim();if(inner.startsWith('{')&&inner.endsWith('}'))return inner}
+  }
+  return JSON.stringify(body.records)
 }
 async function googleRead(path,body,bindings){
   if(!bindings)return json({message:'Drive access unavailable. Check your ChatGPT connection.'},503)
@@ -336,7 +365,7 @@ export default {
       if(Number(request.headers.get('content-length'))>limit)return tooLarge()
       const buf=await request.arrayBuffer()
       if(buf.byteLength>limit)return tooLarge()
-      const body=JSON.parse(new TextDecoder().decode(buf))
+      const text=new TextDecoder().decode(buf),body=JSON.parse(text)
       if(!body||typeof body!=='object'||Array.isArray(body))return json({},400)
       if(path==='/api/search'||path==='/api/document')return await googleRead(path,body,ctx.props?.CONNECTORS)
       if(path==='/api/analyze')return await analyze(body,env)
@@ -365,7 +394,7 @@ export default {
         if(d.source&&!/^(?:[a-f0-9-]{36}|m[0-2])$/i.test(d.source))return json({},400)
       }
       const onlyIf=body.version?{etagMatches:body.version}:{etagDoesNotMatch:'*'}
-      const saved=await db.put(key,JSON.stringify(body.records),{onlyIf})
+      const saved=await db.put(key,recordsText(text,body),{onlyIf})
       return saved?json({version:saved.etag}):json({message:'Retrying concurrent changes.'},409)
     }catch(e){return e?.code==='too_large'?tooLarge():json({message:'Connection unavailable. Retry or use local import.'},503)}
   }

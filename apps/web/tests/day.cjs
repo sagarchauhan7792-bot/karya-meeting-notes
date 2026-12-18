@@ -336,6 +336,38 @@ test('sync restores local hash for every meeting, new cloud rows come first, 413
  let n=0;w.fetch=async()=>{n++;throw Error()}
  await w.syncNow();assert.equal(n,0)
 })
+test('sync base is one hash per record (old full-copy base migrated); a meeting in progress is not re-sent; storage meter',async t=>{
+ const w=setup(t)
+ const a=w.eval('uid()'),b=w.eval('uid()')
+ w.eval("db.meetings.push({id:'"+a+"',title:'Weekly',text:'Neha kal deck bhejegi. '.repeat(2000),date:'2026-12-15',processed:true},{id:'"+b+"',title:'Voice',text:'Old',date:'2026-12-15',processed:true});storage.karya=JSON.stringify(db);storage.syncEnabled='yes'")
+ const rows=w.snapshot()
+ // Base written by the previous version: full records.
+ w.localStorage.syncBase=JSON.stringify(rows)
+ let cloud={records:JSON.parse(JSON.stringify(rows)),version:'1'},writes=0
+ w.fetch=async(url,opt)=>{const d=JSON.parse(opt.body);if(!d.read){writes++;cloud={records:d.records,version:String(Number(cloud.version)+1)}}return {ok:true,status:200,json:async()=>d.read?{records:JSON.parse(JSON.stringify(cloud.records)),version:cloud.version}:{version:cloud.version}}}
+ await w.syncNow()
+ assert.match(w.eval('syncMessage'),/^Synced/);assert.equal(writes,0,'unchanged data is not re-sent after the base format changes')
+ const base=JSON.parse(w.localStorage.syncBase)
+ assert.deepEqual(Object.keys(base).sort(),Object.keys(rows).sort())
+ assert(Object.values(base).every(v=>typeof v==='string'&&v.length<20))
+ assert(w.localStorage.syncBase.length<200,'base is tiny compared with the workspace')
+ // A local edit is sent; a remote edit is received.
+ w.eval("db.meetings.find(m=>m.id==='"+a+"').title='Weekly sync';storage.karya=JSON.stringify(db)")
+ await w.syncNow();assert.equal(writes,1);assert.equal(cloud.records[a].data.title,'Weekly sync')
+ cloud.records[b].data.title='Renamed on phone';cloud.version='9'
+ await w.syncNow();assert.equal(w.eval("meet('"+b+"').title"),'Renamed on phone');assert.equal(writes,1)
+ // Meeting b is being re-transcribed here (local edit in flight) while the phone deletes it: the delete wins in the cloud, nothing is re-sent.
+ w.eval("Object.assign(meet('"+b+"'),{job:'pcWait',title:'Half done'});storage.karya=JSON.stringify(db)")
+ delete cloud.records[b];cloud.version='10'
+ await w.syncNow()
+ assert.equal(cloud.records[b],undefined);assert.equal(writes,1)
+ assert.equal(w.eval("meet('"+b+"').title"),'Half done','the local meeting in progress is kept')
+ // Storage meter in Browser sync.
+ w.syncView()
+ assert.match(w.document.getElementById('storageUse').textContent,/^Device storage: 0\.\d of about 5\.2 million characters \(\d+%\)\.$/)
+ w.localStorage.filler='x'.repeat(4300000)
+ w.syncView();assert.match(w.document.getElementById('storageUse').textContent,/Almost full: export a backup/)
+})
 test('unassigned owner button lists only tasks without an owner',t=>{
  const w=setup(t)
  w.eval("db.tasks.push({id:uid(),title:'Owned',owner:'Neha',status:'To do',priority:'Normal'},{id:uid(),title:'Loose',owner:'',status:'To do',priority:'Normal'})")
