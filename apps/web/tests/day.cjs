@@ -440,3 +440,38 @@ test('edit form opened before another tab saved: notice shown, save merges only 
  const m=JSON.parse(w.localStorage.karya).meetings.find(m=>m.id===mid)
  assert.deepEqual([m.title,m.text,m.job],['Weekly sync','New notes from tab two',undefined])
 })
+test('meeting summary and per-person task messages for WhatsApp',t=>{
+ const w=setup(t),m=w.eval('uid()')
+ const minutes=['Meeting · 2026-12-18','','Key points','• Noida branch signage is not final.','• Panchakarma starts with a 7-day detox.','','Decisions','• Rent stays under 45,000.','','Action items','• ignored here','','Open questions','• When is the launch?'].join('\n')
+ w.eval("db.meetings.push({id:'"+m+"',title:'Noida branch',date:'2026-12-18',text:'x',processed:true,minutes:"+JSON.stringify(minutes)+"})")
+ w.eval("db.tasks.push({id:uid(),source:'"+m+"',title:'Design three signage options',owner:'Rahul',date:'2026-12-25',status:'To do',priority:'Normal',notes:'Green and white, name Jeevan Ayurveda in large letters.',checks:[{title:'Draft three layouts',done:false},{title:'Share with Aman',done:false},{title:'Old step',done:true}]},{id:uid(),source:'"+m+"',title:'Send agreement draft to landlord',owner:'Sunita',date:'2026-12-19',status:'To do',priority:'Normal'},{id:uid(),source:'"+m+"',title:'Book venue',owner:'Rahul',status:'Done',priority:'Normal'},{id:uid(),source:'"+m+"',title:'Needs owner',owner:'',review:true,status:'To do',priority:'Normal'})")
+ w.meeting(m)
+ const share=[...w.document.querySelectorAll('#pop button')].find(b=>b.textContent.includes('Share on WhatsApp'));assert(share)
+ share.click()
+ const text=w.document.getElementById('draft').value
+ assert.match(text,/^\*Noida branch\* · /)
+ assert.match(text,/\*Key points\*\n• Noida branch signage is not final\.\n• Panchakarma starts/)
+ assert.match(text,/\*Decisions\*\n• Rent stays under 45,000\./)
+ assert.match(text,/\*Action items\*\n1\. Design three signage options — Rahul · due .+\n2\. Send agreement draft to landlord — Sunita · due /)
+ assert.match(text,/Done: Book venue/);assert.match(text,/\*Open questions\*\n• When is the launch\?/)
+ assert(!text.includes('ignored here')&&!text.includes('Needs owner'),'tasks waiting for review are left out')
+ const people=[...w.document.querySelectorAll('#pop .chip')].map(b=>b.textContent)
+ assert.deepEqual(people,['Rahul · 1','Sunita · 1','Whole meeting'])
+ w.personDraft(0)
+ const rahul=w.document.getElementById('draft').value
+ assert.match(rahul,/^Hi Rahul, your action items from \*Noida branch\*/)
+ assert.match(rahul,/1\. \*Design three signage options\* · due .+\nGreen and white, name Jeevan Ayurveda in large letters\.\n   - Draft three layouts\n   - Share with Aman\n/)
+ assert(!rahul.includes('Old step')&&!rahul.includes('Book venue'))
+ let opened='';w.open=u=>{opened=u}
+ w.shareDraft();assert(opened.startsWith('https://wa.me/?text='));assert.equal(decodeURIComponent(opened.split('text=')[1]),rahul)
+ w.meetingDraft();assert.equal(w.document.getElementById('draft').value,text)
+})
+test('calendar link carries the task details and source quote',t=>{
+ const w=setup(t),id=w.eval('uid()')
+ w.eval("db.tasks.push({id:'"+id+"',title:'Send agreement draft',owner:'Sunita',date:'2026-12-19',status:'To do',priority:'Normal',notes:'Rent must stay under 45,000.',quote:'Aman: Sunita kal tak draft bhejo.'})")
+ w.edit(id);let opened='';w.open=u=>{opened=u}
+ w.calendar()
+ const u=new URL(opened)
+ assert.equal(u.searchParams.get('text'),'Send agreement draft');assert.equal(u.searchParams.get('dates'),'20261219/20261220')
+ assert.equal(u.searchParams.get('details'),'Rent must stay under 45,000.\n\nSource: Aman: Sunita kal tak draft bhejo.')
+})

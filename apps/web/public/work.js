@@ -23,6 +23,50 @@ function shareDraft(){
   if(window.Device) Device.whatsapp(text)
   else window.open('https://wa.me/?text='+encodeURIComponent(text),'_blank','noopener')
 }
+// WhatsApp-ready meeting summary (*bold* is WhatsApp formatting), and one message per owner with their open tasks in full.
+function meetingTasks(m){return db.tasks.filter(t=>(t.source===m.id||m.related?.includes(t.id))&&!t.review)}
+// Sections of the saved minutes (flow.js makeMinutes): a label line, then "• item" lines.
+function minuteSections(text){
+  const out={};let label=''
+  for(const line of String(text||'').split('\n')){
+    if(line.startsWith('• ')){if(label)(out[label]||=[]).push(line.slice(2).trim())}
+    else if(line.trim())label=line.trim()
+  }
+  return out
+}
+function summaryText(m){
+  const s=minuteSections(m.minutes),open=meetingTasks(m).filter(t=>t.status!=='Done'),done=meetingTasks(m).filter(t=>t.status==='Done')
+  const out=['*'+m.title+'* · '+fmt(m.date)]
+  const add=(label,items)=>{if(items?.length)out.push('','*'+label+'*',...items.map(x=>'• '+x))}
+  add('Key points',s['Key points']?.slice(0,8))
+  add('Decisions',s.Decisions)
+  if(open.length)out.push('','*Action items*',...open.map((t,i)=>(i+1)+'. '+t.title+' — '+(t.owner||'owner open')+(t.date?' · due '+fmt(t.date):'')))
+  if(done.length)out.push('','Done: '+done.map(t=>t.title).join('; '))
+  add('Waiting on',s['Waiting on'])
+  add('Open questions',s['Open questions'])
+  return out.join('\n')
+}
+function personText(m,owner,tasks){
+  const out=['Hi '+owner+', your action items from *'+m.title+'* ('+fmt(m.date)+'):']
+  tasks.forEach((t,i)=>{
+    out.push('',(i+1)+'. *'+t.title+'*'+(t.date?' · due '+fmt(t.date):''))
+    if(t.notes?.trim())out.push(t.notes.trim().slice(0,500))
+    for(const c of (t.checks||[]).filter(c=>!c.done).slice(0,6))out.push('   - '+c.title)
+  })
+  out.push('','Please reply with progress or any blockers.')
+  return out.join('\n')
+}
+function shareMeeting(id){
+  const m=meet(id)
+  if(!m||demo)return
+  const owners=new Map()
+  for(const t of meetingTasks(m).filter(t=>t.owner&&t.status!=='Done'))owners.set(t.owner,[...(owners.get(t.owner)||[]),t])
+  const people=[...owners]
+  modal('Share on WhatsApp',field('draft','Review before sending',summaryText(m),'area')+wrap(btn('Open WhatsApp','shareDraft()','primary')+btn('Copy',"copyText('draft')",'btn'))+
+    (people.length?heading('Message for one person')+'<p class="muted">Their open tasks with details and steps.</p>'+wrap(people.map(([o,ts],i)=>btn(esc(o)+' · '+ts.length,'personDraft('+i+')','chip')).join('')+btn('Whole meeting','meetingDraft()','chip')):''))
+  window.personDraft=i=>{const [o,ts]=people[i];$('draft').value=personText(m,o,ts);notify('Message for '+o+' · review, then Open WhatsApp')}
+  window.meetingDraft=()=>{$('draft').value=summaryText(m)}
+}
 function agenda(){
   const dueTasks=openTasks().filter(t=>!t.sample&&(late(t)||t.date===day()||['Approval','Blocked'].includes(t.status)))
   const groups=new Map()
