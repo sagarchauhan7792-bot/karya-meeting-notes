@@ -10,7 +10,9 @@ For the test suite run npm ci followed by npm test. To build the embedded web as
 
 ## Free cloud (Cloudflare)
 
-To run everything in the cloud without a local server, deploy the worker to Cloudflare's free plan with password login, KV sync and ElevenLabs speech. See docs/CLOUDFLARE.md.
+To run everything in the cloud without a local server, deploy the worker to Cloudflare's free plan with password login, D1 sync, ElevenLabs speech and Cloud AI meeting analysis (NVIDIA-hosted models). See docs/CLOUDFLARE.md.
+
+Install the site as an app (Chrome or Edge menu → Install / Add to Home screen). The installed app opens instantly, has a Record shortcut, and appears in the Android share sheet: share a WhatsApp voice note, audio file, chat export or text to **Karya** and it becomes a meeting (audio stays on the phone; transcription follows your Recording settings).
 
 ## Portable Codex mode
 

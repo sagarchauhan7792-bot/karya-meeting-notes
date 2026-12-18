@@ -427,3 +427,10 @@ test('static assets: AI flag only with an NVIDIA key, public manifest/icons, sw.
  assert.equal(sw.status,200);assert.equal(sw.headers.get('cache-control'),'no-cache');assert.match(sw.headers.get('content-type'),/text\/javascript/)
  delete globalThis.files
 })
+test('share target POST that bypasses the service worker is not stored and lands on the app with a message',async()=>{
+ const form=new FormData();form.append('audio',new File(['voice'],'PTT-20261218-WA0003.opus',{type:'audio/ogg'}))
+ for(const config of [pw,env]){
+  const r=await worker.fetch(new Request(origin+'/share',{method:'POST',body:form}),config,{})
+  assert.equal(r.status,303);assert.equal(r.headers.get('location'),origin+'/?action=share&error=1')
+ }
+})

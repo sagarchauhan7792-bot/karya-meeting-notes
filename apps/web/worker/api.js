@@ -299,6 +299,8 @@ export default {
     // Fail closed: a Cloudflare deployment (D1/KV/AI bound, no Sites bucket) without a password must not trust the Sites identity header.
     if(!locked&&!env.BUCKET&&(env.DB||env.KARYA_KV||env.NVIDIA_API_KEY))return new Response('Server not configured',{status:503})
     const get=request.method==='GET'||request.method==='HEAD',file=r=>request.method==='HEAD'?new Response(null,r):r
+    // Share target POST without the service worker (first open, or the browser bypassed it): nothing is stored, the app explains.
+    if(path==='/share'&&request.method==='POST')return Response.redirect(url.origin+'/?action=share&error=1',303)
     if(locked){
       if(!env.KARYA_SESSION_SECRET)return new Response('Server not configured',{status:503})
       if(get&&PUBLIC.test(path)&&Object.hasOwn(files,path))return file(asset(path,env))
