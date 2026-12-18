@@ -14,6 +14,8 @@ To run everything in the cloud without a local server, deploy the worker to Clou
 
 Install the site as an app (Chrome or Edge menu → Install / Add to Home screen). The installed app opens instantly, has a Record shortcut, and appears in the Android share sheet: share a WhatsApp voice note, audio file, chat export or text to **Karya** and it becomes a meeting (audio stays on the phone; transcription follows your Recording settings).
 
+**Android app:** download [Karya.apk](https://github.com/sagarchauhan7792-bot/karya-meeting-notes/releases/download/android-latest/Karya.apk) (built and signed by GitHub Actions from `apps/twa`, see apps/twa/README.md). It opens the live site full screen, appears in the share sheet and shows the daily reminders. Allow installs from your browser or file manager when Android asks, open Karya and sign in once.
+
 ## Portable Codex mode
 
 Close the basic server first. Use the root Start-with-Codex.cmd on Windows. Alternatively from a terminal use the following commands in order.

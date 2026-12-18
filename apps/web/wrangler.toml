@@ -22,10 +22,9 @@ database_name = "karya-db"
 database_id = "0512c580-f29c-4624-85b8-ed412b4073ad"
 migrations_dir = "migrations"
 
-# Legacy store, read once per user to migrate the workspace into D1. Remove after migration.
-[[kv_namespaces]]
-binding = "KARYA_KV"
-id = "b1a9e63ef963481293fb233f09ae50b8"
+# The legacy KV store (KARYA_KV, namespace b1a9e63ef963481293fb233f09ae50b8) was migrated into D1 on 2026-12-17 and is no longer bound.
+# The namespace is kept as a backup; worker/api.js still migrates from it if it is bound again.
+
 
 # Login brute-force limit: 10 POST /login per minute per IP.
 [[ratelimits]]

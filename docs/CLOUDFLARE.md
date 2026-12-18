@@ -64,7 +64,7 @@ A D1 row holds at most 2,000,000 bytes, so the workspace text is split into part
 
 **On the device**, localStorage holds about 5.2 million characters per site. The browser keeps one short hash per record as its last synced state (earlier versions kept a second full copy, which halved the room). Browser sync shows how much device storage is used and warns at 80%.
 
-**Migration from KV.** Earlier deployments stored the workspace in Workers KV (`KARYA_KV`, key `karya/owner/workspace.json`). While `KARYA_KV` is still bound, the first read or write that finds no D1 row copies the KV value and its etag into D1 (`INSERT … ON CONFLICT DO NOTHING`), so existing devices keep their version and continue. KV is never written again. After every device has synced once, the `[[kv_namespaces]]` block can be removed.
+**Migration from KV.** Earlier deployments stored the workspace in Workers KV (`KARYA_KV`, key `karya/owner/workspace.json`). While `KARYA_KV` is still bound, the first read or write that finds no D1 row copies the KV value and its etag into D1 (`INSERT … ON CONFLICT DO NOTHING`), so existing devices keep their version and continue. KV is never written again. The live deployment migrated on 2026-12-17 and no longer binds KV (the namespace is kept as a backup).
 
 Storage priority: `BUCKET` (Sites R2) → `DB` (D1) → `KARYA_KV` alone (legacy; not atomic, eventually consistent).
 
