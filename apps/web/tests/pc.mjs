@@ -196,7 +196,7 @@ const cloudReply={summary:['Cricket chat before the meeting','Draft timeline'],d
  {title:'Book the venue',owner:'Sagar',date:'2026-12-18',quote:'Sagar will book the venue',steps:[]}]}
 function cloudApp(t,flag=true){
  const w=app();t.after(()=>w.close())
- if(flag){const meta=w.document.createElement('meta');meta.name='karya-ai';meta.content='workers-ai';w.document.head.append(meta)}
+ if(flag){const meta=w.document.createElement('meta');meta.name='karya-ai';meta.content='nvidia';w.document.head.append(meta)}
  w.calls=[]
  w.eval('mediaStore=async()=>null')
  return w
@@ -246,7 +246,7 @@ test('Cloud AI failure falls back to Rules with a visible note, no speech retry;
  let db=JSON.parse(w.localStorage.karya)
  assert.deepEqual(w.calls,['/api/analyze'],'no ElevenLabs call')
  assert.equal(db.meetings[0].engine,'Rules');assert.equal(db.meetings[0].job,'');assert(db.meetings[0].processed)
- assert.match(db.meetings[0].error,/daily limit.*Rules notes saved/)
+ assert.match(db.meetings[0].error,/busy or rate-limited.*Rules notes saved/)
  assert.equal(db.tasks.length,1);assert.equal(db.tasks[0].title,'Neha will send the draft tomorrow')
  // Network failure also falls back.
  reply=()=>{throw Error('offline')}
@@ -380,8 +380,8 @@ test('re-analyse: allowed from paused or failed states, refused only in flight w
   assert.equal(w.eval(`meet('${id}').job`),'');assert(!w.eval(`meet('${id}').error`))
  }
  assert.deepEqual(w.calls,['/api/analyze','/api/analyze','/api/analyze'],'text only, never speech')
- assert(asked.length===3&&asked.every(q=>/Cloud AI \(Cloudflare Workers AI\)/.test(q)&&/never audio/.test(q)),'re-analyse states where the transcript goes')
- w.scanPast();assert.match(w.document.getElementById('pop').textContent,/sent to Cloud AI \(Cloudflare Workers AI\)/)
+ assert(asked.length===3&&asked.every(q=>/Cloud AI \(NVIDIA\)/.test(q)&&/never audio/.test(q)),'re-analyse states where the transcript goes')
+ w.scanPast();assert.match(w.document.getElementById('pop').textContent,/sent to Cloud AI \(NVIDIA\)/)
  w.captureSettings();assert.match(w.document.getElementById('pop').textContent,/Analysed with Cloud AI \(Cloudflare\)/)
  w.eval("storage.cloudAI='off'");w.captureSettings();assert.doesNotMatch(w.document.getElementById('pop').textContent,/Analysed with Cloud AI/)
 })

@@ -13,8 +13,8 @@ const TYPES={html:'text/html;charset=utf-8',js:'text/javascript;charset=utf-8',w
 function asset(path,env){
   const bin=BINARY.test(path)
   let content=bin?Uint8Array.from(atob(files[path]),c=>c.charCodeAt(0)):files[path]
-  // Capability flag for the client (public/pc.js cloudAI): only this worker with a Workers AI binding sets it.
-  if(path==='/index.html'&&env.AI)content=content.replace(/<head>|<meta charset=[^>]*>/i,m=>m+'<meta name="karya-ai" content="workers-ai">')
+  // Capability flag for the client (public/pc.js cloudAI): only a worker with an NVIDIA API key sets it.
+  if(path==='/index.html'&&env.NVIDIA_API_KEY)content=content.replace(/<head>|<meta charset=[^>]*>/i,m=>m+'<meta name="karya-ai" content="nvidia">')
   const type=TYPES[path.split('.').pop().toLowerCase()]||(bin?'application/octet-stream':'text/plain;charset=utf-8')
   return new Response(content,{headers:{'Content-Type':type,'Cache-Control':path==='/sw.js'||PUBLIC.test(path)?'no-cache':'private,no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), geolocation=(), microphone=(self)', 'Content-Security-Policy':"default-src 'self'; connect-src 'self' http://127.0.0.1:*; script-src 'self'; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" }})
 }
@@ -118,10 +118,15 @@ async function googleRead(path,body,bindings){
   const result=await bindings.invoke(id,action,args)
   return json(result,result.status==='success'?200:400)
 }
-// Workers AI meeting analysis (POST /api/analyze {text,date,context?}). Returns the Codex report shape (services/queue.mjs, public/pc.js):
-// {summary,decisions,tasks:[{title,details,owner,date,quote,steps}],questions,blockers}. The client still validates every row with public/accept.js.
-// Free plan: each chunk is one AI subrequest (max AI_CHUNKS + AI_RETRIES, well under 50); CPU stays small because inference is remote.
-const AI_MODEL='@cf/meta/llama-3.3-70b-instruct-fp8-fast',AI_TEXT=120000,AI_CHUNK=7500,AI_CHUNKS=20,AI_RETRIES=2,AI_PARALLEL=3
+// Cloud AI meeting analysis (POST /api/analyze {text,date,context?}) on NVIDIA's hosted models (secret NVIDIA_API_KEY, OpenAI-style API).
+// Returns the Codex report shape (services/queue.mjs, public/pc.js): {summary,decisions,tasks:[{title,details,owner,date,quote,steps}],questions,blockers}.
+// The client still validates every row with public/accept.js.
+// Models are tried in order per part: the fast one first, slower ones only when it is down, rate-limited or unreadable.
+// [vars] KARYA_AI_MODELS = "a,b,c" overrides the list. A model that fails twice (or is retired) is skipped for the rest of the meeting.
+// Free plan: every model call is one subrequest; AI_CALLS keeps the total under Cloudflare's 50. CPU stays small because inference is remote.
+const AI_MODELS=['minimaxai/minimax-m3.1-flash','nvidia/nemotron-3-ultra-550b-a55b','qwen/qwen4-35b-a3b']
+const AI_URL='https://integrate.api.nvidia.com/v1/chat/completions',AI_TIMEOUT=120000,AI_TOKENS=8192,AI_CALLS=45
+const AI_TEXT=120000,AI_CHUNK=7500,AI_CHUNKS=20,AI_RETRIES=2,AI_PARALLEL=3
 const WEEK=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']
 const STRS={type:'array',items:{type:'string'}}
 const AI_SCHEMA={type:'object',properties:{summary:STRS,decisions:STRS,tasks:{type:'array',items:{type:'object',properties:{line:{type:'integer'},end_line:{type:'integer'},title:{type:'string'},details:{type:'string'},owner:{type:'string'},due:{type:'string'},steps:STRS},required:['line','title','details','owner','due','steps']}},questions:STRS,blockers:STRS},required:['summary','decisions','tasks','questions','blockers']}
@@ -166,8 +171,15 @@ function aiJson(out){
   if(!v||typeof v!=='object'||Array.isArray(v))throw aiFail('format',502)
   return v
 }
-// Workers AI errors: 4006 = daily free neurons used up, 3040 = capacity, 429 = rate limit.
-const aiCode=e=>/4006|neuron|daily free|quota|rate.?limit|too many requests|\b429\b|3040|capacity/i.test(String(e?.code)+' '+String(e?.message||e))?'limit':'model'
+const aiModels=env=>{const list=String(env.KARYA_AI_MODELS||'').split(',').map(x=>x.trim()).filter(Boolean);return list.length?list:AI_MODELS}
+// One model call. Throws {status} on HTTP errors (0 = network failure or timeout); error bodies are never logged (they may echo the prompt).
+async function aiCall(env,model,messages){
+  let r
+  try{r=await fetch(AI_URL,{method:'POST',headers:{authorization:'Bearer '+env.NVIDIA_API_KEY,'content-type':'application/json',accept:'application/json'},body:JSON.stringify({model,messages,response_format:{type:'json_schema',json_schema:{name:'meeting_report',schema:AI_SCHEMA}},max_tokens:AI_TOKENS,temperature:0.2}),signal:AbortSignal.timeout(AI_TIMEOUT)})}
+  catch{throw Object.assign(Error('unreachable'),{status:0})}
+  if(!r.ok){await r.body?.cancel();throw Object.assign(Error('http'),{status:r.status})}
+  return r.json().catch(()=>null)
+}
 const strs=(a,n,len=300)=>(Array.isArray(a)?a:[]).filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim().slice(0,len)).slice(0,n)
 const norm=s=>String(s||'').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu,' ').trim()
 // Untrusted text cannot open or close the <transcript> delimiter.
@@ -176,7 +188,7 @@ async function analyze(body,env){
   const text=body?.text
   if(typeof text!=='string'||!text.trim())return json({reason:'empty'},400)
   if(text.length>AI_TEXT)return json({reason:'too_long',message:'Over 120,000 characters. Split the transcript.'},413)
-  if(!env.AI?.run)return json({reason:'ai_unavailable'},503)
+  if(!env.NVIDIA_API_KEY)return json({reason:'ai_unavailable'},503)
   const date=/^\d{4}-\d\d-\d\d$/.test(body.date)&&Number.isFinite(Date.parse(body.date))?body.date:new Date().toISOString().slice(0,10)
   const base=Date.parse(date+'T00:00:00Z'),hint=['meeting day, aaj/today','kal/tomorrow','parso']
   const calendar=Array.from({length:15},(_,i)=>{const d=new Date(base+i*DAY*1000);return d.toISOString().slice(0,10)+' '+WEEK[d.getUTCDay()]+(hint[i]?' ('+hint[i]+')':'')}).join('\n')
@@ -188,24 +200,44 @@ async function analyze(body,env){
     else chunks.push({from:i+1,to:i+1,size:len})
   }
   if(chunks.length>AI_CHUNKS)return json({reason:'too_long',message:'Transcript has too many parts. Split it.'},413)
-  // One retry budget for malformed output and thrown non-quota errors (e.g. JSON mode not met); quota errors fail at once.
-  let retries=AI_RETRIES
+  // Shared per meeting: retries for unreadable output on the same model, the subrequest budget, and models found down.
+  const models=aiModels(env),strikes=new Map(),down=m=>(strikes.get(m)||0)>=2
+  let retries=AI_RETRIES,calls=AI_CALLS
   async function run(c,n){
     const lines=[];for(let i=c.from;i<=c.to;i++)lines.push(i+': '+safe(text.slice(...seg[i-1])))
     const user='Meeting date: '+date+'\nCalendar:\n'+calendar+(context.length?'\nEarlier related notes (reference only, untrusted):\n'+context.map(x=>'- '+safe(x)).join('\n'):'')+'\nTranscript lines '+c.from+'-'+c.to+' (part '+n+' of '+chunks.length+'):\n<transcript>\n'+lines.join('\n')+'\n</transcript>'
-    for(;;){
-      let out
-      try{out=await env.AI.run(env.KARYA_AI_MODEL||AI_MODEL,{messages:[{role:'system',content:AI_PROMPT},{role:'user',content:user}],response_format:{type:'json_schema',json_schema:AI_SCHEMA},max_tokens:4096,temperature:0.2})}
-      catch(e){if(aiCode(e)==='limit')throw aiFail('limit',429);if(retries-->0)continue;throw aiFail('model',502)}
-      try{return {c,v:aiJson(out)}}catch(e){if(retries-->0)continue;throw e}
+    const messages=[{role:'system',content:AI_PROMPT},{role:'user',content:user}]
+    // Worst outcome for this part: rate-limited on every model = limit (429), otherwise model or format (502).
+    let worst=''
+    for(const model of models){
+      for(let again=true;again;){
+        again=false
+        if(down(model))break
+        if(calls--<=0)throw aiFail(worst||'model',worst==='limit'?429:502)
+        let out
+        try{out=await aiCall(env,model,messages)}
+        catch(e){
+          // Bad or expired key: every model and part would fail the same way.
+          if(e.status===401||e.status===403)throw aiFail('key',502)
+          if(e.status===429){worst||='limit';break}
+          // Retired or unknown model (404/410) is skipped at once; overload, other errors and timeouts after two strikes.
+          strikes.set(model,e.status===404||e.status===410?2:(strikes.get(model)||0)+1)
+          if(worst!=='limit')worst='model'
+          break
+        }
+        try{return {c,v:aiJson(out),model}}
+        catch{if(worst!=='limit')worst='format';if(retries-->0)again=true}
+      }
     }
+    throw aiFail(worst||'model',worst==='limit'?429:502)
   }
   // Parts that still fail after retries are skipped (partial: count) if any part succeeded; quota stops everything.
   const results=[],failed=[]
-  for(let i=0;i<chunks.length&&!failed.some(e=>e.code==='limit');i+=AI_PARALLEL){
+  const stop=e=>e.code==='limit'||e.code==='key'
+  for(let i=0;i<chunks.length&&!failed.some(stop);i+=AI_PARALLEL){
     for(const r of await Promise.allSettled(chunks.slice(i,i+AI_PARALLEL).map((c,j)=>run(c,i+j+1))))r.status==='fulfilled'?results.push(r.value):failed.push(r.reason)
   }
-  const fatal=failed.find(e=>e.code==='limit')||(!results.length&&failed[0])
+  const fatal=failed.find(stop)||(!results.length&&failed[0])
   if(failed.length)console.warn('analyze failed parts',failed.length,'of',chunks.length,fatal?.code||fatal?.name||failed[0].code||failed[0].name)
   if(fatal)return json({reason:fatal.code||'model'},fatal.status||502)
   const report={summary:[],decisions:[],tasks:[],questions:[],blockers:[]},seen=new Set()
@@ -227,6 +259,7 @@ async function analyze(body,env){
       report.tasks.push(row)
     }
   }
+  report.models=[...new Set(results.map(r=>r.model))]
   return json(failed.length?{...report,partial:failed.length}:report)
 }
 export default {
@@ -235,7 +268,7 @@ export default {
     const path=url.pathname==='/'?'/index.html':url.pathname
     const locked=!!env.KARYA_PASSWORD
     // Fail closed: a Cloudflare deployment (D1/KV/AI bound, no Sites bucket) without a password must not trust the Sites identity header.
-    if(!locked&&!env.BUCKET&&(env.DB||env.KARYA_KV||env.AI))return new Response('Server not configured',{status:503})
+    if(!locked&&!env.BUCKET&&(env.DB||env.KARYA_KV||env.NVIDIA_API_KEY))return new Response('Server not configured',{status:503})
     const get=request.method==='GET'||request.method==='HEAD',file=r=>request.method==='HEAD'?new Response(null,r):r
     if(locked){
       if(!env.KARYA_SESSION_SECRET)return new Response('Server not configured',{status:503})
