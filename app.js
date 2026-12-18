@@ -158,6 +158,36 @@ render()
 // Home-screen shortcut /?action=record opens straight into the recorder; drop the flag so a reload does not record again.
 const launch=new URLSearchParams(location.search)
 if(launch.get('action')==='record'){launch.delete('action');history.replaceState(null,'',location.pathname+(String(launch)?'?'+launch:'')+location.hash);permit(record)}
+// Shared from WhatsApp or another app (manifest share_target, sw.js): import the files as meetings, or the text as a transcript.
+if(launch.get('action')==='share'){const failed=launch.has('error');launch.delete('action');launch.delete('error');history.replaceState(null,'',location.pathname+(String(launch)?'?'+launch:'')+location.hash);void openShared(failed)}
+const sharedTypes={'audio/ogg':'ogg','audio/opus':'opus','audio/mpeg':'mp3','audio/mp3':'mp3','audio/mp4':'m4a','audio/x-m4a':'m4a','audio/aac':'aac','audio/amr':'amr','audio/3gpp':'3gp','audio/wav':'wav','audio/x-wav':'wav','audio/webm':'webm','audio/flac':'flac','video/mp4':'mp4','video/3gpp':'3gp','video/webm':'webm','text/plain':'txt'}
+// WhatsApp names voice notes like PTT-20261218-WA0003.opus; files without a known extension get one from their type.
+function sharedFile(blob,name){
+  name=String(name||'shared').replace(/[\\/:*?"<>|]+/g,' ').trim().slice(0,120)||'shared'
+  const wa=name.match(/^(PTT|AUD|VID)-(\d{4})(\d\d)(\d\d)-WA(\d+)\.(\w+)$/i)
+  if(wa)name=(wa[1].toUpperCase()==='PTT'?'WhatsApp voice note':'WhatsApp audio')+' '+wa[2]+'-'+wa[3]+'-'+wa[4]+' #'+Number(wa[5])+'.'+wa[6]
+  const type=String(blob.type||'').split(';')[0].toLowerCase()
+  if(!/\.(mp3|m4a|wav|aac|webm|opus|mp4|mov|mkv|3gp|ogg|flac|mpeg|amr|oga|mpga|caf|txt|srt|vtt|json)$/i.test(name)&&sharedTypes[type])name+='.'+sharedTypes[type]
+  return new File([blob],name,{type:blob.type||''})
+}
+async function openShared(failed){
+  if(demo)return
+  let files=[],text=''
+  try{
+    const box=await caches.open('share-inbox')
+    for(const req of await box.keys()){
+      const r=await box.match(req)
+      if(!r)continue
+      if(new URL(req.url).pathname==='/share/text')text=await r.text()
+      else files.push(sharedFile(await r.blob(),decodeURIComponent(r.headers.get('x-name')||'shared')))
+    }
+    await caches.delete('share-inbox')
+  }catch{}
+  if(files.length)return permit(()=>void batchFiles(files,day()))
+  text=text.trim()
+  if(text.length>=20)return enqueue({id:uid(),title:'Shared '+new Date().toLocaleDateString('en-IN',{day:'numeric',month:'short'}),date:day(),text:text.slice(0,200000)},'text'),notify('Shared text saved · Analysing')
+  notify(failed?'Sharing did not reach Karya. Open Karya once, then share again.':'Nothing to import from the share.')
+}
 // A form counts as unsaved when any field differs from what it opened with.
 function unsavedInput(){return !!p.open&&[...p.querySelectorAll('input,textarea,select')].some(e=>e.type==='checkbox'||e.type==='radio'?e.checked!==e.defaultChecked:e.tagName==='SELECT'?e.value!==(([...e.options].find(o=>o.defaultSelected)||e.options[0])?.value??''):e.type!=='file'&&e.value!==e.defaultValue)}
 let updateReloaded=false

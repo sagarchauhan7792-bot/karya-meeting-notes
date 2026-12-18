@@ -31,8 +31,21 @@ async function page(e){
   e.waitUntil(net.catch(()=>{}))
   return hit
 }
+// Web Share Target (manifest share_target): WhatsApp and other apps POST audio, chat exports or text to /share.
+// The files wait in the INBOX cache (not named karya-*, so activate never deletes it) until the page imports them.
+const INBOX='share-inbox'
+async function shared(e){
+  const form=await e.request.formData(),box=await caches.open(INBOX)
+  for(const k of await box.keys())await box.delete(k)
+  let n=0
+  for(const f of form.getAll('audio'))if(f&&typeof f==='object'&&f.size)await box.put('/share/file/'+(n++),new Response(f,{headers:{'content-type':f.type||'application/octet-stream','x-name':encodeURIComponent(f.name||'shared')}}))
+  const text=['title','text','url'].map(k=>form.get(k)).filter(x=>typeof x==='string'&&x.trim()).join('\n')
+  if(text)await box.put('/share/text',new Response(text,{headers:{'content-type':'text/plain;charset=utf-8'}}))
+  return Response.redirect('/?action=share',303)
+}
 self.addEventListener('fetch',e=>{
   const r=e.request,u=new URL(r.url)
+  if(r.method==='POST'&&u.origin===location.origin&&u.pathname==='/share')return e.respondWith(shared(e).catch(()=>Response.redirect('/?action=share&error=1',303)))
   if(r.method!=='GET'||u.origin!==location.origin||u.pathname.startsWith('/api/')||/^\/(login|logout|connect)\b/.test(u.pathname)||!shell(u.pathname))return
   if(r.mode==='navigate')return u.pathname==='/'||u.pathname==='/index.html'?e.respondWith(page(e)):undefined
   e.respondWith(caches.open(CACHE).then(async c=>await c.match(r)||put(c,r,await fetch(r))))
