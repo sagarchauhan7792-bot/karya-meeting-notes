@@ -1,6 +1,6 @@
 import http from 'node:http'
 import {spawn,spawnSync} from 'node:child_process'
-import {randomBytes} from 'node:crypto'
+import {randomBytes,createHash,timingSafeEqual} from 'node:crypto'
 import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -28,19 +28,24 @@ export function reason(text){
  if(/connection failed|network error|dns error|error sending request/i.test(text))return 'network'
  return 'unknown'
 }
-export async function analyze(doc){
+const digest=x=>createHash('sha256').update(x).digest()
+export const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&timingSafeEqual(digest(a),digest(b))
+function killTree(pid){try{process.platform==='win32'?spawnSync('taskkill',['/pid',String(pid),'/T','/F'],{stdio:'ignore',windowsHide:true}):process.kill(-pid,'SIGKILL')}catch{}}
+export async function analyze(doc,limit=540000){
  const cwd=await mkdtemp(join(tmpdir(),'karya-'))
  try{
   await writeFile(join(cwd,'schema.json'),JSON.stringify(schema))
   await new Promise((ok,fail)=>{
-   const child=spawn(process.execPath,[cli,'exec','--ephemeral','--ignore-user-config','--ignore-rules','--skip-git-repo-check','--sandbox','read-only','--disable','shell_tool','-c','web_search="disabled"','--output-schema','schema.json','-o','result.json','-'],{cwd,env,stdio:['pipe','ignore','pipe'],timeout:540000})
-   let tail=''
+   const child=spawn(process.execPath,[cli,'exec','--ephemeral','--ignore-user-config','--ignore-rules','--skip-git-repo-check','--sandbox','read-only','--disable','shell_tool','-c','web_search="disabled"','--output-schema','schema.json','-o','result.json','-'],{cwd,env,stdio:['pipe','ignore','pipe'],detached:process.platform!=='win32',windowsHide:true})
+   let tail='',done=false
+   const end=e=>{if(done)return;done=true;clearTimeout(timer);e?fail(e):ok()}
+   const timer=setTimeout(()=>{if(child.pid)killTree(child.pid);end(Error('timeout'))},limit)
    child.stderr.on('data',chunk=>{tail=(tail+chunk.toString()).slice(-6000)})
-   child.on('error',fail);child.on('close',code=>code===0?ok():fail(Error(child.killed?'timeout':reason(tail))))
+   child.on('error',end);child.on('exit',code=>end(code===0?null:Error(reason(tail))))
    child.stdin.on('error',()=>{});child.stdin.end(instructions+JSON.stringify(doc))
   })
   return JSON.parse(await readFile(join(cwd,'result.json'),'utf8'))
- }finally{await rm(cwd,{recursive:true,force:true})}
+ }finally{await rm(cwd,{recursive:true,force:true,maxRetries:3}).catch(()=>{})}
 }
 export function bridge(token,run=analyze){
  let busy=false
@@ -55,7 +60,7 @@ export function bridge(token,run=analyze){
    res.setHeader('Access-Control-Allow-Private-Network','true')
    return bail(204)
   }
-  if(req.method!=='POST'||req.headers['x-karya']!==token||req.headers['content-type']!=='application/json')return bail(403)
+  if(req.method!=='POST'||!same(req.headers['x-karya'],token)||req.headers['content-type']!=='application/json')return bail(403)
   if(req.url==='/ready')return bail(204)
   if(req.url!=='/analyze')return bail(404)
   if(busy)return bail(409)

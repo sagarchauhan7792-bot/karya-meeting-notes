@@ -37,18 +37,19 @@ public class MainActivity extends Activity {
     }
     private ValueCallback<Uri[]> selected;
     private File pending, staging, result;
-    private KeyStoreHelper keys;
     private volatile OutputStream upload;
     private Uri download;
     private OutputStream output;
     private void toast(String message) {runOnUiThread(()->Toast.makeText(this,message,Toast.LENGTH_LONG).show());}
+    private void runJs(String script){runOnUiThread(()->{if(!isDestroyed()&&web!=null)web.evaluateJavascript(script,null);});}
     public void onCreate(Bundle saved) {
         super.onCreate(saved);         showAgenda="agenda".equals(getIntent().getAction());
         pending=new File(getFilesDir(),"pending.m4a");
-        keys=new KeyStoreHelper(this);
+        getSharedPreferences("speech",MODE_PRIVATE).edit().clear().apply();
         staging=new File(getCacheDir(),"transcription-input");
         result=new File(getCacheDir(),"transcription-output");
-        captureShare(getIntent());
+        if(saved==null&&(getIntent().getFlags()&Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)==0)captureShare(getIntent());
+        Reminder.schedule(this);
         web=new WebView(this);
         setContentView(web);
         web.setOnApplyWindowInsetsListener((view,insets)->{
@@ -69,7 +70,6 @@ public class MainActivity extends Activity {
             }
             public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
                 Uri url=r.getUrl();
-                if("api.elevenlabs.io".equals(url.getHost()) && !r.isForMainFrame())return null;
                 if(HOST.equals(url.getHost()))try{
                     String name=url.getLastPathSegment();
                     if("shared-audio".equals(name)&&!incoming.isEmpty()){
@@ -80,7 +80,7 @@ public class MainActivity extends Activity {
                     }
                     if("result.json".equals(name))return new WebResourceResponse("application/json","UTF-8",new FileInputStream(result));
                     if("pending.m4a".equals(name))return new WebResourceResponse("audio/mp4",null,new FileInputStream(pending));
-                    if("index.html".equals(name)||name.matches("(app|transfer|scribe|mobile|work|actions|auto|inbox|intelligence|relay)[.]js"))
+                    if("index.html".equals(name)||name.matches("(app|transfer|scribe|mobile|work|actions|auto|inbox|accept|intelligence|relay)[.]js"))
                         return new WebResourceResponse(name.endsWith("html")?"text/html":"application/javascript","UTF-8",getAssets().open(name));
                 }catch(Exception ignored){}
                 return new WebResourceResponse("text/plain","utf-8",null);
@@ -134,6 +134,10 @@ public class MainActivity extends Activity {
             else startService(i);
         }catch(Exception e){Recorder.error="Keep Karya open when starting a recording.";}
     }
+    protected void onDestroy(){
+        if(web!=null){web.removeJavascriptInterface("Device");web.destroy();web=null;}
+        super.onDestroy();
+    }
     public void onBackPressed(){web.evaluateJavascript("if(p.open){if(!active)closePop()}else if(page!='Home')go('Home');else Device.minimize()",null);}
     private volatile boolean showAgenda;
     protected void onNewIntent(Intent intent){
@@ -182,7 +186,7 @@ public class MainActivity extends Activity {
                 finally{
                     if(c!=null)c.disconnect();syncing.set(false);
                     final String js="window.relayResult && window.relayResult('"+id+"',"+status+",'"+response+"')";
-                    runOnUiThread(()->web.evaluateJavascript(js,null));
+                    runJs(js);
                 }
             }).start();
             return true;
@@ -200,7 +204,7 @@ public class MainActivity extends Activity {
                 dialog.setOnDismissListener(d->{
                     CookieManager.getInstance().flush();
                     login.destroy();
-                    web.evaluateJavascript("window.connectionDone && window.connectionDone("+ok[0]+")",null);
+                    runJs("window.connectionDone && window.connectionDone("+ok[0]+")");
                 });
                 login.setWebViewClient(new WebViewClient(){
                     public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest req){return !"https".equals(req.getUrl().getScheme());}
@@ -258,7 +262,7 @@ public class MainActivity extends Activity {
             new Thread(()->{
                 String data="",err="";
                 try{
-                    if(prompt.isEmpty())llm.install(msg->runOnUiThread(()->web.evaluateJavascript("window.modelProgress && window.modelProgress("+org.json.JSONObject.quote(msg)+")",null)));
+                    if(prompt.isEmpty())llm.install(msg->runJs("window.modelProgress && window.modelProgress("+org.json.JSONObject.quote(msg)+")"));
                     else data=llm.run(prompt);
                 }catch(Exception|LinkageError e){
                     err=prompt.isEmpty()?"Model download failed. Check Wi-Fi and free space, then resume.":"Local LLM failed. Saved with basic detection.";
@@ -266,7 +270,8 @@ public class MainActivity extends Activity {
                 }finally{
                     final String js="window.modelReply && window.modelReply("+org.json.JSONObject.quote(data)+","+org.json.JSONObject.quote(err)+")";
                     busy.set(false);
-                    runOnUiThread(()->{web.setKeepScreenOn(false);web.evaluateJavascript(js,null);});
+                    runOnUiThread(()->{if(web!=null)web.setKeepScreenOn(false);});
+                    runJs(js);
                 }
             }).start();
             return true;
@@ -289,7 +294,7 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public void openMeet(){
-            runOnUiThread(()->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://karya.example.invalid/"))));
+            runOnUiThread(()->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(SITE+"/"))));
         }
         @JavascriptInterface public boolean reminders(){
             return getSharedPreferences("agenda",MODE_PRIVATE).getBoolean("enabled",false);
@@ -310,29 +315,6 @@ public class MainActivity extends Activity {
             return value;
         }
 
-        @JavascriptInterface public boolean hasKey(){return keys.configured();}
-        @JavascriptInterface public void keySettings(){
-            runOnUiThread(()->{
-                android.widget.EditText field=new android.widget.EditText(MainActivity.this);
-                field.setInputType(129);
-                field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-                field.setHint("Paste Speech to Text key");
-                AlertDialog dialog=new AlertDialog.Builder(MainActivity.this).setTitle("ElevenLabs")
-                    .setMessage(keys.configured()?"Key saved on this phone. Save a replacement to send new recordings and imports to ElevenLabs using credits, or remove it.":"Save on this phone with Android Keystore. New recordings and imports will be sent to ElevenLabs when you finish. Credits apply. Only record with permission.")
-                    .setView(field).setPositiveButton("Save & enable",(d,w)->{
-                        try{
-                            String key=field.getText().toString().trim();
-                            if(key.length()<12){toast("Enter a valid key.");return;}
-                            keys.save(key);
-                            web.evaluateJavascript("enableAuto()",null);
-                        }catch(Exception e){toast("Unable to save key.");}
-                    }).setNeutralButton("Remove",(d,w)->{
-                        try{keys.remove();web.evaluateJavascript("disableAuto()",null);toast("Key removed");}catch(Exception e){toast("Could not remove key");}
-                    }).setNegativeButton("Cancel",null).create();
-                dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                dialog.show();
-            });
-        }
         @JavascriptInterface public boolean startUpload(){
             if(upload!=null)return false;
             try{upload=new FileOutputStream(staging);return true;}catch(Exception e){return false;}
@@ -345,14 +327,17 @@ public class MainActivity extends Activity {
             staging.delete();
             upload=null;
         }
+        private final java.util.concurrent.atomic.AtomicBoolean transcribing=new java.util.concurrent.atomic.AtomicBoolean();
         @JavascriptInterface public void offline(String language){
+            if(upload==null){cancelUpload();reply(465);return;}
+            if(!transcribing.compareAndSet(false,true)){reply(464);return;}
             runOnUiThread(()->web.setKeepScreenOn(true));
             new Thread(()->{
                 int code=462;
                 try{
                     upload.close();
                     LocalSpeech speech=new LocalSpeech(MainActivity.this,language,
-                        n->runOnUiThread(()->web.evaluateJavascript("window.localProgress && window.localProgress("+n+")",null)));
+                        n->runJs("window.localProgress && window.localProgress("+n+")"));
                     code=460;
                     String text=speech.read(staging);
                     if(text.isEmpty())code=461;
@@ -366,47 +351,13 @@ public class MainActivity extends Activity {
                 }catch(Exception|LinkageError e){}catch(OutOfMemoryError e){code=462;}
                 finally{
                     cancelUpload();
-                    runOnUiThread(()->web.setKeepScreenOn(false));
+                    transcribing.set(false);
+                    runOnUiThread(()->{if(web!=null)web.setKeepScreenOn(false);});
                     reply(code);
                 }
             }).start();
         }
-        @JavascriptInterface public void submit(String ext){
-            if(upload==null||!ext.matches("[a-zA-Z0-9]{1,6}")){cancelUpload();reply(400);return;}
-            new Thread(()->{
-                int status=0;
-                javax.net.ssl.HttpsURLConnection connection=null;
-                try{
-                    upload.close();
-                    String boundary="Karya"+java.util.UUID.randomUUID().toString();
-                    connection=(javax.net.ssl.HttpsURLConnection)new java.net.URL("https://api.elevenlabs.io/v1/speech-to-text").openConnection();
-                    connection.setInstanceFollowRedirects(false);
-                    connection.setConnectTimeout(30000);
-                    connection.setReadTimeout(600000);
-                    connection.setDoOutput(true);
-                    connection.setRequestMethod("POST");
-                    connection.setRequestProperty("xi-api-key",keys.get());
-                    connection.setRequestProperty("Content-Type","multipart/form-data; boundary="+boundary);
-                    String prefix="--"+boundary+"\r\nContent-Disposition: form-data; name=\"";
-                    String header=prefix+"model_id\"\r\n\r\nscribe_v2\r\n"+prefix+"diarize\"\r\n\r\ntrue\r\n"+prefix+"timestamps_granularity\"\r\n\r\nword\r\n"+prefix+"file\"; filename=\"meeting."+ext+"\"\r\nContent-Type: application/octet-stream\r\n\r\n";
-                    String tail="\r\n--"+boundary+"--\r\n";
-                    connection.setFixedLengthStreamingMode(staging.length()+header.length()+tail.length());
-                    byte[] buffer=new byte[65536];
-                    int n;
-                    try(OutputStream out=connection.getOutputStream();InputStream in=new FileInputStream(staging)){
-                        out.write(header.getBytes("UTF-8"));
-                        while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
-                        out.write(tail.getBytes("UTF-8"));
-                    }
-                    status=connection.getResponseCode();
-                    if(status==200)try(InputStream in=connection.getInputStream();OutputStream out=new FileOutputStream(result)){
-                        while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
-                    }
-                }catch(Exception e){status=0;}
-                finally{if(connection!=null)connection.disconnect();cancelUpload();reply(status);}
-            }).start();
-        }
-        private void reply(int status){runOnUiThread(()->web.evaluateJavascript("window.scribeReply("+status+")",null));}
+        private void reply(int status){runJs("window.scribeReply("+status+")");}
         @JavascriptInterface public void clearResult(){result.delete();}
 
         @JavascriptInterface public void minimize(){runOnUiThread(()->moveTaskToBack(true));}

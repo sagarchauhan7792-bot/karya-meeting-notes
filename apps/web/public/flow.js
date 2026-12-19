@@ -64,75 +64,110 @@ function autoExtract(m,source,people){
       notes.push(quote)
       continue
     }
-    const recipient=/^[\p{L}\p{M}]+\s+(?:ko|को)\s/iu.test(text)&&/bhej|send|भेज|share/i.test(text)
+    const recipient=/^[\p{L}\p{M}]+(?:\s+(?:ji|जी))?\s+(?:ko|को)\s/iu.test(text)&&/bhej|send|भेज|share/i.test(text)
     const title=text.replace(/^(?:please |i will |i'll |i’ll |can you |could you )/i,'').replace(/[.।?]+$/,'').trim()
     if(!title)continue
     tasks.push({title,owner:recipient?'':owner,date:meetingDue(text,m.date),quote,source:m.id,project:m.title,status:'To do',priority:/urgent|asap|तुरंत|जरूरी/i.test(text)?'High':'Normal'})
   }
   return {tasks,decisions,questions,blockers,notes}
 }
+const partialNote=n=>'Part of the transcript could not be analysed ('+n+' part'+(n===1?'':'s')+') · Re-analyse to complete.'
 function makeMinutes(m,report,added,duplicateCount){
   const lines=['Meeting · '+m.date]
   const section=(label,items)=>{
     if(items.length)lines.push('',label,...items.map(s=>'• '+s))
   }
-  section('Key points',report.notes.slice(0,10))
+  if(report.overview)section('Overview',[report.overview])
+  section('Key points',report.notes.slice(0,report.cloud?16:10))
+  for(const t of report.topics||[])section('Notes · '+t.heading,t.points)
+  section('Takeaways',report.takeaways||[])
+  section('Ideas to consider',report.suggestions||[])
   section('Decisions',report.decisions)
   section('Action items',added.map(t=>[t.title,t.owner||'Owner open',t.date||'Date open'].join(' · ')))
   section('Waiting on',report.blockers)
   section('Open questions',report.questions)
   if(duplicateCount)lines.push('',duplicateCount+' repeated item(s) skipped.')
+  if(report.partial)lines.push('',partialNote(report.partial))
   return lines.join('\n')
 }
 function canonicalOwner(t){
   if(t.pc)return t.owner||'';const named=(t.quote||'').replace(/^\[[\d:]+\]\s*/,'').match(/^([\p{L}\p{M} ]{2,32}):\s*(?:I will|I'll|I’ll|मैं |main )/iu)
   if(named&&!/^(?:task|action|todo|speaker|काम)$/i.test(named[1]))return named[1].trim()
   const body=(t.quote||'').replace(/^\[[\d:]+\]\s*/,'').replace(/^Speaker \d+:\s*/i,'')
-  if(/^[\p{L}\p{M}]+\s+(?:ko|को)\s/iu.test(body)&&/bhej|send|भेज|share/i.test(body))return ''
+  if(/^[\p{L}\p{M}]+(?:\s+(?:ji|जी))?\s+(?:ko|को)\s/iu.test(body)&&/bhej|send|भेज|share/i.test(body))return ''
   let name=(inferOwner({quote:body},knownPeople())||t.owner||'').trim()
   if(!name||/^(please|report|task|send|tomorrow|today|me|my|this|that|we|you|i|speaker.*|हम|मैं|मुझे|कल|आज|आप|इसको|कृपया|रिपोर्ट|काम)$/i.test(name))return ''
   const norm=normalizeTask(name)
   const clean=normalizeTask(body)
   if(!clean.startsWith(norm+' ')&&!clean.includes('assigned to '+norm)&&!clean.includes('assign to '+norm))return ''
-  if(clean.startsWith(norm+' ')&&/^(?:ko|को) (?:भेज|send|share|bhej)/i.test(clean.slice(norm.length+1)))return ''
+  if(clean.startsWith(norm+' ')&&/^(?:(?:ji|जी) )?(?:ko|को) (?:भेज|send|share|bhej)/i.test(clean.slice(norm.length+1)))return ''
   for(const pair of (storage.teamList||'').split(/[,\n]/)){
     const options=pair.split('=').map(x=>x.trim()).filter(Boolean)
     if(options.some(x=>normalizeTask(x)===norm))return options[0]
   }
   return name
 }
+// A model quote (one or more full lines) may contain a shorter Rules quote from the same line, and vice versa.
+function sameQuote(a,b){
+  a=normalizeTask(a);b=normalizeTask(b)
+  return !!a&&!!b&&(a===b||a.length>=12&&b.includes(a)||b.length>=12&&a.includes(b))
+}
+// The automatic values a task was created with. Any user change (edit, assignment, completion) makes it "touched": never rewritten or removed by re-analysis.
+const autoSnap=t=>({title:t.title||'',owner:t.owner||'',date:t.date||'',review:!!t.review})
+function pristine(t){
+  const a=t.auto
+  return !!t.automatic&&!t.sample&&!t.userEdited&&t.status==='To do'&&!t.history?.length&&(!t.notes||t.notes===t.autoNotes)&&(!a||a.title===(t.title||'')&&a.owner===(t.owner||'')&&a.date===(t.date||'')&&a.review===!!t.review)
+}
 function processMeeting(m,source=m.text,report=autoExtract(m,source,knownPeople())){
-  
   const added=[]
   const related=[]
-  const all=db.tasks.map(t=>{
+  // A full Cloud AI report replaces this meeting's untouched automatic tasks instead of piling up next to them.
+  // Kept: tasks linked from another meeting, the task open in the editor, and older tasks without a snapshot that carry an owner (maybe assigned by hand) unless the new report covers the same quote; that task then inherits the owner.
+  const elsewhere=new Set(db.meetings.filter(x=>x.id!==m.id).flatMap(x=>x.related||[]))
+  const open=id=>typeof editing==='function'&&!!editing('task',id)
+  const legacy=t=>!t.auto&&!!t.owner&&!t.review,covers=t=>report.tasks.find(n=>sameQuote(n.quote,t.quote))
+  const untouched=t=>t.source===m.id&&pristine(t)&&!elsewhere.has(t.id)&&!open(t.id)&&(!legacy(t)||!!covers(t))
+  const gone=new Set(report.replace?db.tasks.filter(untouched):[])
+  for(const t of gone)if(legacy(t)){const n=covers(t);if(!n.owner){n.owner=t.owner;n.date ||= t.date||'';n.review=false}}
+  const all=db.tasks.filter(t=>!gone.has(t)).map(t=>{
     if(t.pc||t.suggested||!t.review||!t.automatic||t.source!==m.id)return t
     const owner=canonicalOwner(t)
-    return owner?{...t,owner,review:false}:t
+    return owner?{...t,owner,review:false,...(t.auto&&pristine(t)?{auto:{...t.auto,owner,review:false}}:{})}:t
   })
   const prior=all.filter(t=>!t.sample)
+  const quoteMatch=(old,t)=>t.model&&old.model&&!added.includes(old)?sameQuote(old.quote,t.quote):normalizeTask(old.quote)===normalizeTask(t.quote)
+  const was=(old,k,v)=>[old[k],old.auto?.[k]].some(x=>x!=null&&normalizeTask(x)===normalizeTask(v))
   for(const t of report.tasks){
     if(!t.pc)t.owner=canonicalOwner(t)
-    const existing=prior.find(old=>old.source===m.id&&normalizeTask(old.quote)===normalizeTask(t.quote)&&!old.model&&old.automatic)
+    const existing=prior.find(old=>old.source===m.id&&(t.model?sameQuote(old.quote,t.quote):normalizeTask(old.quote)===normalizeTask(t.quote))&&!old.model&&old.automatic)
     if(existing&&t.model){
-      if(existing.review||!existing.history&&!existing.notes&&existing.status==='To do'){
-        const updated={...existing,...t,owner:existing.owner||t.owner,review:!(existing.owner||t.owner),checks:existing.checks?.length?existing.checks:t.checks}
-        all[all.indexOf(existing)]=updated
-        prior[prior.indexOf(existing)]=updated
-      }
+      // Untouched: take the model's version. Changed by the user: keep every edit, only fill an empty owner or date.
+      const owner=existing.owner||t.owner||''
+      let updated
+      if(pristine(existing)){
+        updated={...existing,...t,owner,review:!owner,checks:existing.checks?.length?existing.checks:t.checks}
+        updated.notes=updated.notes||'';updated.autoNotes=updated.notes;updated.auto=autoSnap(updated)
+      }else updated={...existing,owner,date:existing.date||t.date||'',review:!!existing.review&&!owner}
+      all[all.indexOf(existing)]=updated
+      prior[prior.indexOf(existing)]=updated
       related.push(existing.id);continue
     }
+    // A model task matches an earlier model task by overlapping quote (the model may pick a different end line) and its current or original title/owner.
     const match=[...prior,...added].find(old=>
-      old.source===m.id&&normalizeTask(old.quote)===normalizeTask(t.quote)&&(!t.model||normalizeTask(old.title)===normalizeTask(t.title))||
+      old.source===m.id&&quoteMatch(old,t)&&(!t.model||was(old,'title',t.title)||old.model&&was(old,'owner',t.owner))||
       old.status!=='Done'&&normalizeTask(old.title)===normalizeTask(t.title)&&
       normalizeTask(old.owner)===normalizeTask(t.owner)&&old.date===t.date)
     if(match){related.push(match.id);continue}
-    const item={...t,id:uid(),automatic:true,review:!t.owner||!!t.suggested,notes:'',checks:t.uncertain?[]:t.checks||[]}
+    const item={...t,id:uid(),automatic:true,review:!t.owner||!!t.suggested,notes:t.notes||'',autoNotes:t.notes||'',checks:t.uncertain?[]:t.checks||[]}
+    item.auto=autoSnap(item)
     added.push(item)
   }
   const linked=prior.filter(item=>item.source===m.id||related.includes(item.id))
-  const saved={...m,needsSpeech:false,analysisVersion:8,minutes:makeMinutes(m,report,[...added,...linked],related.length),related:[...new Set(related)],processed:true}
-  const updated={...db,meetings:[saved,...db.meetings.filter(x=>x.id!==m.id)],tasks:[...added,...all]}
+  const tasks=[...added,...all],ids=new Set(tasks.map(t=>t.id))
+  const saved={...m,needsSpeech:false,analysisVersion:9,minutes:makeMinutes(m,report,[...added,...linked],related.length),related:[...new Set(related)],processed:true}
+  // No meeting keeps a link to a task that no longer exists.
+  const meetings=[saved,...db.meetings.filter(x=>x.id!==m.id)].map(x=>x.related?.some(id=>!ids.has(id))?{...x,related:x.related.filter(id=>ids.has(id))}:x)
+  const updated={...db,meetings,tasks}
   storage.karya=JSON.stringify(updated)
   db=updated
   return {saved,added}
@@ -194,24 +229,48 @@ function retryJob(id){
   patchMeeting(id,{job:m.job==='failed'?'audio':'text',error:''})
   closePop();redraw();void drain()
 }
+// One tab drains the shared queue. Web Locks when available, otherwise an expiring localStorage lease.
+const drainTab=crypto.randomUUID()
+function drainLease(){try{return JSON.parse(storage.karyaDrain||'null')}catch{return null}}
+function drainElsewhere(){
+  const lease=drainLease()
+  return !!lease&&lease.tab!==drainTab&&lease.until>Date.now()
+}
+async function drainLock(fn){
+  if(navigator.locks?.request)return navigator.locks.request('karya-drain',{ifAvailable:true},lock=>lock?fn():false)
+  if(drainElsewhere())return false
+  const renew=()=>{storage.karyaDrain=JSON.stringify({tab:drainTab,until:Date.now()+30000})}
+  renew()
+  if(drainLease()?.tab!==drainTab)return false
+  const timer=setInterval(renew,10000)
+  try{return await fn()}
+  finally{clearInterval(timer);if(drainLease()?.tab===drainTab)storage.removeItem('karyaDrain')}
+}
 async function drain(){
   if(running||demo)return
+  if(!db.meetings.some(x=>x.job==='audio'||x.job==='text')){if(storage.relayRole&&storage.syncEnabled==='yes'&&!syncing)void syncNow();return}
   running=true
-  try{
+  let held=false
+  try{held=await drainLock(drainQueue)}
+  finally{running=false;if(held){redraw();if(storage.relayRole&&storage.syncEnabled==='yes'&&!syncing)void syncNow()}}
+}
+async function drainQueue(){
     for(;;){
       let m=db.meetings.slice().reverse().find(x=>x.job==='audio'&&navigator.onLine!==false||x.job==='text')
       if(!m)break
       const id=m.id
       try{
         if(m.job==='audio'){
-          if(navigator.onLine===false)return
+          if(navigator.onLine===false)return true
           patchMeeting(id,{job:'sending'})
           redraw()
           const file=await mediaStore(id)
           if(!file?.size)throw Error('Recording unavailable in this browser.')
           const transcript=await transcribeFile(file,m.language||'hi')
-          if(meet(id)?.job!=='sending')continue
-          patchMeeting(id,{job:'text',text:[transcript,m.text].filter(Boolean).join('\n\n')})
+          // Save the paid transcript before any state check so it is never lost or billed twice.
+          const now=meet(id)
+          if(!now)continue
+          patchMeeting(id,{job:'text',error:'',text:[transcript,now.text].filter(Boolean).join('\n\n')})
           m=meet(id)
         }
         if(!m.text?.trim())throw Error('No transcript found.')
@@ -225,19 +284,24 @@ async function drain(){
           patchMeeting(id,{job:''})
           continue
         }
-        let report
+        let report,cloudNote=''
         if(pc)try{report=await pcReport(m)}catch(err){
           if(!err.waitPC||m.relay==='pending'||storage.waitForCodex==='yes')throw err
           pc=false;fallback=true
         }
-        if(!pc)report=autoExtract(m,m.text,knownPeople())
+        // Cloud AI failure never loses the meeting or re-runs speech: Rules notes are saved and Retry re-analyses the text.
+        if(!pc&&cloudAI())try{report=await cloudReport(m)}catch(err){cloudNote=err.message}
+        const cloud=!!report?.cloud,local=!pc&&!cloud
+        // Re-analysing a meeting Cloud AI or Codex already analysed: if the model is unavailable, keep its tasks and notes (Rules would add one-line duplicates). Retry re-sends text only.
+        if(local&&(cloudNote||fallback)&&['Cloud AI','Codex CLI'].includes(meet(id)?.engine))throw Error(((cloudNote||'Codex offline.')+' Previous notes kept · Retry to analyse again.').slice(0,160))
+        if(local)report=autoExtract(m,m.text,knownPeople())
         if(!pc&&m.analysis?.tasks)for(const item of parse(m).tasks){
           if(item.quote&&!report.tasks.some(t=>normalizeTask(t.quote)===normalizeTask(item.quote)))report.tasks.push(item)
         }
-        const ai=!pc&&await enrichReport(m,report)
+        const ai=local&&await enrichReport(m,report)
         if(meet(id)?.job!=='text')continue
-        const result=processMeeting({...m,relay:undefined,engine:pc?'Codex CLI':fallback?(ai?'Browser AI · Codex offline':'Rules · Codex offline'):ai?'Browser AI + rules':'Rules',job:'',error:''},m.text,report)
-        notify((fallback?'Codex offline · Browser notes · ':'Notes saved · ')+result.added.length+' new tasks')
+        const result=processMeeting({...m,relay:undefined,aiModel:cloud&&report.models?.length?report.models.map(modelName).join(' + '):undefined,engine:pc?'Codex CLI':cloud?'Cloud AI':fallback?(ai?'Browser AI · Codex offline':'Rules · Codex offline'):ai?'Browser AI + rules':'Rules',job:'',error:cloudNote?(cloudNote+' Basic Rules notes saved · Retry to analyse with Cloud AI.').slice(0,160):report.partial?partialNote(report.partial):''},m.text,report)
+        notify((fallback?(cloud?'Codex offline · Cloud AI notes · ':'Codex offline · Browser notes · '):cloudNote?'Cloud AI unavailable · Rules notes · ':report.partial?'Partly analysed · ':'Notes saved · ')+result.added.length+' new tasks')
       }catch(e){
         if(meet(id)){
           try{patchMeeting(id,{job:m.job==='audio'?'failed':e.waitPC?'pcWait':'analysisError',error:String(e.message).slice(0,160)})}
@@ -246,7 +310,7 @@ async function drain(){
       }
       redraw()
     }
-  }finally{running=false;redraw();if(storage.relayRole&&storage.syncEnabled==='yes'&&!syncing)void syncNow()}
+    return true
 }
 window.addEventListener('online',()=>void drain())
 function queuePanel(){
@@ -255,8 +319,8 @@ function queuePanel(){
 }
 function captureSettings(){
   if(demo)return exitDemo()
-  modal('Recording settings','<p>When automatic transcription is on, new recordings and audio imports go through your private site to ElevenLabs. Credits apply. Only record and share with permission. </p>'+btn('Phone & PC','relayView()','btn')+btn('Codex CLI · '+(pcEnabled()?'On':'Setup'),'pcMenu()','btn')+sel('mode','New audio',['Hindi / Hinglish','Detect language','Save audio only'],storage.captureMode||'Hindi / Hinglish')+field('names','Team aliases (optional)',storage.teamList||'')+'<small>Akshit=अक्षित, HR=एचआर</small>'+wrap(btn('Save','applyCapture()','primary')))
-  window.applyCapture=()=>{storage.captureMode=val('mode');storage.teamList=val('names');closePop();render()}
+  modal('Recording settings','<p>When automatic transcription is on, new recordings and audio imports go through your private site to ElevenLabs. Credits apply. Only record and share with permission. </p>'+btn('Phone & PC','relayView()','btn')+btn('Codex CLI · '+(pcEnabled()?'On':'Setup'),'pcMenu()','btn')+(document.querySelector('meta[name="karya-ai"]')&&!demo?btn('Cloud AI · '+(cloudAI()?'On':'Off'),'toggleCloudAI()','btn')+'<p id=cloudNote><small>'+(cloudAI()?'Analysed with Cloud AI (Cloudflare) · Transcript text, never audio, goes to Cloudflare Workers AI for notes and tasks.':'Cloud AI off · Transcripts stay out of Cloudflare Workers AI.')+'</small></p>':'')+sel('mode','New audio',['Hindi / Hinglish','Detect language','Save audio only'],storage.captureMode||'Hindi / Hinglish')+field('names','Team aliases (optional)',storage.teamList||'')+'<small>Akshit=अक्षित, HR=एचआर</small>'+wrap(btn('Save','applyCapture()','primary')))
+  window.applyCapture=()=>{const names=val('names');if(names.length>4000)return notify('Keep team aliases under 4,000 characters.');storage.captureMode=val('mode');if(names!==(storage.teamList||'')){storage.teamList=names;storage.teamListAt=String(Date.now())}closePop();render()}
 }
 function exitDemo(){location.assign('/')}
 function captureMode(){return storage.captureMode==='Save audio only'?'':storage.captureMode==='Detect language'?'auto':'hi'}
@@ -318,10 +382,16 @@ async function batchFiles(files,date){
       n++
     }catch(e){errors.push(f.name+' · '+e.message)}
   }finally{importingFiles=false;redraw()}
-  if(errors.length&&!p.open)modal('Import summary','<p>'+n+' saved</p><pre>'+esc(errors.join('\n'))+'</pre>'+btn('Done','closePop()','primary'))
+  if(errors.length)modal('Import summary','<p>'+n+' saved</p><pre>'+esc(errors.join('\n'))+'</pre>'+btn('Done','closePop()','primary'))
   else notify(n+' saved')
 }
 function recoverWork(){
+  if(demo||running)return
+  if(navigator.locks?.query)return void navigator.locks.query().then(s=>{if(!running&&!s.held.some(l=>l.name==='karya-drain'))recoverNow()},recoverNow)
+  if(drainElsewhere())return void setTimeout(recoverWork,drainLease().until-Date.now()+100)
+  recoverNow()
+}
+function recoverNow(){
   if(demo||running)return
   for(const m of db.meetings){
     // The previous worker rejected the redirect mode before dispatching any audio.
@@ -365,10 +435,10 @@ async function enrichReport(m,report){
         if(!quote||typeof row.title!=='string'||!row.title.trim()||row.title.length>170||/\?|\b(done|completed|already|might|maybe|cancelled|do not|sent|if|won't|don't|discussed)\b|नहीं|हो गया|कर दिया|भेज दिया|शायद|मत /i.test(quote))continue
         const source=normalizeTask(quote)
         const found=report.tasks.find(t=>normalizeTask(t.quote).includes(source)||source.includes(normalizeTask(t.quote)))
-        const steps=Array.isArray(row.steps)?row.steps.filter(x=>typeof x==='string').slice(0,3).map(x=>({title:x.slice(0,120),done:false})):[]
-        if(found){found.checks=steps;continue}
+        if(found){found.checks=KaryaAccept.cleanSteps(row.steps).map(title=>({title,done:false}));continue}
         if(!row.title.split(/\s+/).some(w=>w.length>3&&source.includes(normalizeTask(w))))continue
-        report.tasks.push({quote,title:row.title.trim(),owner:'',date:meetingDue(quote,m.date),source:m.id,project:m.title,status:'To do',priority:'Normal',checks:steps,suggested:true})
+        // Browser AI owners are never trusted: suggestions stay in review.
+        report.tasks.push(...KaryaAccept.acceptTasks({rows:[{quote,title:row.title,owner:'',date:meetingDue(quote,m.date),steps:row.steps}],text:m.text,extra:{source:m.id,project:m.title,status:'To do',priority:'Normal',suggested:true}}).tasks)
       }
     }
     return true

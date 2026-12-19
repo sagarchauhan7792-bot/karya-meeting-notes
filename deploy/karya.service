@@ -18,6 +18,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 StateDirectory=karya
+StateDirectoryMode=0700
 ReadWritePaths=/var/lib/karya
 Restart=on-failure
 RestartSec=10

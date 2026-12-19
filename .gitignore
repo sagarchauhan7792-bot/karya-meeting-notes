@@ -20,3 +20,4 @@ apps/android/assets/base-tokens.txt
 apps/android/lib/
 apps/android/*.jar
 apps/web/.openai/hosting.json
+.wrangler/

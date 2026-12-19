@@ -9,9 +9,10 @@ const manifestPath = resolve(projectRoot, "dist/.openai/hosting.json");
 
 const [source, manifest] = await Promise.all([
   readFile(workerPath, "utf8"),
-  readFile(manifestPath, "utf8"),
+  readFile(manifestPath, "utf8").catch((e) => (e.code === "ENOENT" ? null : Promise.reject(e))),
 ]);
-JSON.parse(manifest);
+// The Sites hosting manifest is excluded from the public checkout; validate it only when present.
+if (manifest !== null) JSON.parse(manifest);
 
 // A data URL forces ESM parsing even though the generated output has no package.json.
 const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;

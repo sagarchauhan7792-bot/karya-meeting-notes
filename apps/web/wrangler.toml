@@ -1,0 +1,43 @@
+# Cloudflare Workers deployment (free plan). Deploy from apps/web with: npx wrangler deploy
+# Secrets (never commit): ELEVENLABS_API_KEY, KARYA_PASSWORD, KARYA_SESSION_SECRET
+#   npx wrangler secret put <NAME>
+name = "karya"
+main = "worker/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[build]
+command = "node scripts/embed.mjs"
+
+# Android app (apps/twa): served as /.well-known/assetlinks.json so the APK opens full screen. Public values, not secrets.
+[vars]
+ANDROID_PACKAGE = "app.karya.meeting"
+ANDROID_CERT_SHA256 = "D9:68:83:72:9C:23:F9:59:51:F3:3F:A2:4F:BF:AC:76:64:8C:7C:CE:40:FE:43:75:6A:05:BA:2E:F3:40:CC:95"
+
+# Synced workspace (strongly consistent, atomic compare-and-set). Schema: migrations/0001_init.sql
+#   npx wrangler d1 migrations apply karya-db --remote
+[[d1_databases]]
+binding = "DB"
+database_name = "karya-db"
+database_id = "0512c580-f29c-4624-85b8-ed412b4073ad"
+migrations_dir = "migrations"
+
+# The legacy KV store (KARYA_KV, namespace b1a9e63ef963481293fb233f09ae50b8) was migrated into D1 on 2026-12-17 and is no longer bound.
+# The namespace is kept as a backup; worker/api.js still migrates from it if it is bound again.
+
+
+# Login brute-force limit: 10 POST /login per minute per IP.
+[[ratelimits]]
+name = "LOGIN_LIMIT"
+namespace_id = "1001"
+simple = { limit = 10, period = 60 }
+
+# Cloud AI (POST /api/analyze) uses NVIDIA-hosted models: wrangler secret put NVIDIA_API_KEY. See docs/CLOUDFLARE.md.
+# Optional: [vars] KARYA_AI_MODELS = "model-a,model-b" overrides the fallback list in worker/api.js.
+
+# Phone reminders: every 15 minutes the worker sends due Web Push reminders (secret VAPID_PRIVATE_KEY, D1 tables in migrations/0003_push.sql).
+[triggers]
+crons = ["*/15 * * * *"]
+
+[observability]
+enabled = true

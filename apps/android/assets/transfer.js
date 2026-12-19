@@ -40,6 +40,9 @@ async function readPortable(file, current) {
       if (group === 'tasks' && (!states.includes(item.status) || !['Normal','High','Low'].includes(item.priority))) throw Error()
       if (item.dur && !/^[0-9: ]+(min)?$/.test(item.dur)) throw Error()
       if (item.analysis && !['summary','tasks','decisions'].every(k=>Array.isArray(item.analysis[k]))) throw Error()
+      delete item.job
+      delete item.error
+      if(item.related&&(!Array.isArray(item.related)||item.related.some(id=>!transferId.test(id))))throw Error()
       return !existing.has(item.id)
     })
   }

@@ -14,8 +14,9 @@ function meetingDue(text, date) {
     if(!calendar[3]&&candidate.getTime()<base)candidate.setUTCFullYear(year+1)
     return candidate.toISOString().slice(0,10)
   }
-  const offset=text.match(/(\d{1,3})\s*(?:days?\b|दिन|din\b)/i)
-  if(offset)return shift(Number(offset[1]))
+  // "N din" is a deadline only with mein/tak/baad/within ("3 din mein", "within 3 days"), not a duration ("7 din wala package").
+  const offset=text.match(/\b(?:in|within)\s+(\d{1,3})\s*days?\b|(\d{1,3})\s*(?:days?|दिन|din)\s*(?:mein|me|main|में|tak|तक|ke andar|के अंदर|baad|बाद|later|from now)(?=$|[^\p{L}])/iu)
+  if(offset)return shift(Number(offset[1]||offset[2]))
   if(/day after tomorrow|\bparso[n]?\b|परसों/i.test(text))return shift(2)
   if(/\btomorrow\b|\bkal\b|(?:^|\s)कल(?:\s|$)/i.test(text))return shift(1)
   if(/\btoday\b|\baaj\b|आज/i.test(text))return shift(0)
@@ -23,7 +24,8 @@ function meetingDue(text, date) {
   const weekday=names.findIndex(s=>new RegExp(s,'i').test(text))
   if(weekday<0)return ''
   const delta=(weekday-new Date(base).getUTCDay()+7)%7
-  return shift(delta||(/next|अगले/i.test(text)?7:0))
+  // Said on that same weekday ("Friday tak" in a Friday meeting) means next week; "aaj"/today is handled above.
+  return shift(delta||7)
 }
 function extractMeeting(m){
   const decision=[],tasks=[],lines=[],questions=[]

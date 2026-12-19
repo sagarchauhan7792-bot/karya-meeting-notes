@@ -48,20 +48,21 @@ function refineTasks(m,lines,response){
   const a=response.indexOf('['),b=response.lastIndexOf(']')
   const parsed=JSON.parse(response.slice(a,b+1))
   if(!Array.isArray(parsed))throw Error('Invalid model result')
-  const tasks=[]
+  const rows=[]
   for(const t of parsed){
     const quote=lines[t.line-1]
-    if(!quote||!t.title?.trim()||!Array.isArray(t.steps))continue
-    if(/\b(already|do not|don't|cancelled|canceled|completed|finished|discussed|done|sent|ho gaya|kar diya|nahin|nahi|mat karna)\b|मत करना|नहीं|हो गया|कर दिया है|नहीं करना/i.test(quote))continue
+    if(!quote||typeof t.title!=='string'||!t.title.trim()||!Array.isArray(t.steps))continue
+    if(/\b(already|do not|don't|cancelled|canceled|completed|finished|discussed|done|sent|ho gaya|kar diya|nahin|nahi|mat karna|won't|might|maybe)\b|मत करना|नहीं|हो गया|कर दिया है|नहीं करना|भेज दिया|शायद/i.test(quote))continue
     const name=String(t.owner||'').trim()
     const owner=name&&(' '+normalizeTask(quote)+' ').includes(' '+normalizeTask(name)+' ')&&!/^(I|we|you|मैं|हम|आप|speaker.*)$/i.test(name)?name:inferOwner({quote},knownPeople())
-    const recipient=/^[\s\[\d:\]]*[\p{L}\p{M}]+\s+(?:ko|को)\s/iu.test(quote)&&/bhej|send|भेज|share/i.test(quote)
-    const checks=[...new Set(t.steps.filter(x=>typeof x==='string'&&x.trim()&&!/no action required/i.test(x)&&(!owner||!normalizeTask(x).endsWith(' to '+normalizeTask(owner)))&&normalizeTask(x)!==normalizeTask(t.title)))].slice(0,5).map(title=>({title,done:false}))
+    const steps=[...new Set(t.steps.filter(x=>typeof x==='string'&&x.trim()&&!/no action required/i.test(x)&&(!owner||!normalizeTask(x).endsWith(' to '+normalizeTask(owner)))&&normalizeTask(x)!==normalizeTask(t.title)).map(x=>x.trim()))]
     const actual=quote.replace(/^\[[\d:]+\]\s*/,'').replace(/^Speaker \d+:\s*/i,'')
     const uncertain=[...unclearLines,...(m.unclear||[])].some(line=>line.startsWith(quote))||/^speaker/i.test(name)||/\d/.test(t.title)&&!/[0-9०-९]|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|\b(one|two|three|four|five|six|seven|eight|nine|ten)\b/i.test(actual.split(' ').slice(1).join(' '))||/\bremark\b|शुक्र\s/i.test(actual)
-    tasks.push({title:uncertain?actual:t.title.trim(),uncertain,owner:recipient?'':owner,date:meetingDue(quote,m.date),quote,source:m.id,project:m.title,status:'To do',priority:/urgent|asap|तुरंत|जरूरी/i.test(quote)?'High':'Normal',checks,model:true})
+    rows.push({title:uncertain?actual:t.title,owner,date:meetingDue(quote,m.date),quote,steps,uncertain,priority:/urgent|asap|तुरंत|जरूरी/i.test(quote)?'High':'Normal'})
   }
-  return tasks
+  // Shared acceptance (accept.js). Quotes are the numbered lines Qwen saw; a later sentence repeats its line's timestamp, so check against those lines.
+  // Aliases are mapped later by canonicalOwner in processMeeting.
+  return KaryaAccept.acceptTasks({rows,text:lines.join('\n'),extra:r=>({uncertain:r.uncertain,source:m.id,project:m.title,status:'To do',priority:r.priority,model:true})}).tasks
 }
 async function analyzeAndSave(m,source,stage){
   m={...m,unclear:[...new Set([...(m.unclear||[]),...[...unclearLines].filter(line=>source.includes(line))])]}

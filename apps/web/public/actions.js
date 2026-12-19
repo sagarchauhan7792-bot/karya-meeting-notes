@@ -14,8 +14,9 @@ function meetingDue(text, date) {
     if(!calendar[3]&&candidate.getTime()<base)candidate.setUTCFullYear(year+1)
     return candidate.toISOString().slice(0,10)
   }
-  const offset=text.match(/(\d{1,3})\s*(?:days?\b|दिन|din\b)/i)
-  if(offset)return shift(Number(offset[1]))
+  // "N din" is a deadline only with mein/tak/baad/within ("3 din mein", "within 3 days"), not a duration ("7 din wala package").
+  const offset=text.match(/\b(?:in|within)\s+(\d{1,3})\s*days?\b|(\d{1,3})\s*(?:days?|दिन|din)\s*(?:mein|me|main|में|tak|तक|ke andar|के अंदर|baad|बाद|later|from now)(?=$|[^\p{L}])/iu)
+  if(offset)return shift(Number(offset[1]||offset[2]))
   if(/day after tomorrow|\bparso[n]?\b|परसों/i.test(text))return shift(2)
   if(/\btomorrow\b|\bkal\b|(?:^|\s)कल(?:\s|$)/i.test(text))return shift(1)
   if(/\btoday\b|\baaj\b|आज/i.test(text))return shift(0)
@@ -23,7 +24,8 @@ function meetingDue(text, date) {
   const weekday=names.findIndex(s=>new RegExp(s,'i').test(text))
   if(weekday<0)return ''
   const delta=(weekday-new Date(base).getUTCDay()+7)%7
-  return shift(delta||(/next|अगले/i.test(text)?7:0))
+  // Said on that same weekday ("Friday tak" in a Friday meeting) means next week; "aaj"/today is handled above.
+  return shift(delta||7)
 }
 function extractMeeting(m){
   const decision=[],tasks=[],lines=[],questions=[]
@@ -62,40 +64,4 @@ function extractMeeting(m){
   const summary=[[count(tasks.length,'suggested task'),count(decision.length,'decision'),count(questions.length,'question')].join(' · '),...lines.slice(0,2)]
   if(questions.length)summary.push('Questions for review',...questions.slice(0,5))
   return {tasks,decision,summary:summary.join('\n')}
-}
-function saveSelected(m,tasks){
-  const next=[...db.tasks]
-  let count=0
-  for(const [i,t] of tasks.entries()){
-    if(!$('pick'+i).checked||!val('t'+i))continue
-    const title=val('t'+i),date=val('d'+i),owner=val('o'+i)
-    const old=similar(t.title)
-    if(old&&$('replace'+i)?.checked){
-      const idx=next.findIndex(row=>row.id===old.id)
-      const prev=next[idx]
-      const log=day()+' · '+m.title+' · previous owner '+(prev.owner||'—')+' · previous due date '+(prev.date||'—')
-      next[idx]={...prev,title,date:date||prev.date,owner:owner||prev.owner,history:[log,...(prev.history||[])],source:m.id,quote:t.quote}
-    }else{
-      if(old&&!confirm('Save a separate task for '+title+'?'))continue
-      const notes=t.notes||($('planCheck').checked?planFor({title,date},m.date):'')
-      next.unshift({...t,title,owner,date,notes,id:uid()})
-    }
-    count++
-  }
-  const updated={...db,tasks:next}
-  try{storage.karya=JSON.stringify(updated)}catch{return notify('Storage full. Back up your data and retry.')}
-  db=updated
-  go('Tasks')
-  notify(count+' tasks saved')
-}
-function review(m){
-  const {decision,tasks,summary}=parse(m)
-  const suggestions=tasks.map((t,i)=>{
-    const duplicate=similar(t.title)
-    const merge=duplicate?'<label><input type="checkbox" style="width:auto" id="replace'+i+'" checked> Update existing task · '+esc(duplicate.title)+' ('+esc(when(duplicate.date))+')</label>':''
-    return '<section class="card" style="margin:12px 0;padding-bottom:14px"><label><input type="checkbox" style="width:auto" id="pick'+i+'" '+(duplicate?'':'checked')+'> '+esc(t.quote)+'</label>'+merge+field('t'+i,'Task',t.title)+field('o'+i,'Owner',t.owner)+field('d'+i,'Deadline',t.date,'date')+'</section>'
-  }).join('')
-  modal('Meeting review','<small>Check suggested owners and dates. Select items to save.</small>'+heading('Meeting notes')+'<pre>'+esc(summary)+'</pre>'+heading('Decisions')+'<pre>'+esc(decision.join('\n')||'No explicit decisions found.')+'</pre>'+heading('Suggested tasks')+'<label><input type="checkbox" id="planCheck" checked style="width:auto"> Include suggested steps in new tasks</label>'+(suggestions||'<p>Use Manual task to add a commitment.</p>')+wrap((tasks.length?btn('Save selected','accept()','primary'):'')+btn('Manual task','manual()','btn')+btn('Back to meeting',"meeting('"+m.id+"')",'accent')))
-  window.manual=()=>edit(null,{source:m.id,project:m.title})
-  window.accept=()=>saveSelected(m,tasks)
 }
