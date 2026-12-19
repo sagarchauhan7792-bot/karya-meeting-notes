@@ -24,7 +24,8 @@ function meetingDue(text, date) {
   const weekday=names.findIndex(s=>new RegExp(s,'i').test(text))
   if(weekday<0)return ''
   const delta=(weekday-new Date(base).getUTCDay()+7)%7
-  return shift(delta||(/next|अगले/i.test(text)?7:0))
+  // Said on that same weekday ("Friday tak" in a Friday meeting) means next week; "aaj"/today is handled above.
+  return shift(delta||7)
 }
 function extractMeeting(m){
   const decision=[],tasks=[],lines=[],questions=[]

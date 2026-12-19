@@ -125,4 +125,8 @@ test('spoken deadlines: "N din" counts only with mein/tak/baad/within, not as a 
  assert.equal(meetingDue('within 5 days please',d),'2026-12-22')
  assert.equal(meetingDue('2 दिन में',d),'2026-12-19')
  assert.equal(meetingDue('Friday tak bhejna',d),'2026-12-18')
+ // Same weekday as the meeting (a Friday): next week, not the meeting day itself.
+ assert.equal(meetingDue('Rahul tum Friday tak teen design options bana do','2026-12-18'),'2026-12-25')
+ assert.equal(meetingDue('शुक्रवार तक भेजना','2026-12-18'),'2026-12-25')
+ assert.equal(meetingDue('aaj Friday hai, aaj hi bhejna','2026-12-18'),'2026-12-18')
 })
