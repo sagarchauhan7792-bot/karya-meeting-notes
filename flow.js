@@ -77,7 +77,11 @@ function makeMinutes(m,report,added,duplicateCount){
   const section=(label,items)=>{
     if(items.length)lines.push('',label,...items.map(s=>'• '+s))
   }
+  if(report.overview)section('Overview',[report.overview])
   section('Key points',report.notes.slice(0,report.cloud?16:10))
+  for(const t of report.topics||[])section('Notes · '+t.heading,t.points)
+  section('Takeaways',report.takeaways||[])
+  section('Ideas to consider',report.suggestions||[])
   section('Decisions',report.decisions)
   section('Action items',added.map(t=>[t.title,t.owner||'Owner open',t.date||'Date open'].join(' · ')))
   section('Waiting on',report.blockers)
@@ -160,7 +164,7 @@ function processMeeting(m,source=m.text,report=autoExtract(m,source,knownPeople(
   }
   const linked=prior.filter(item=>item.source===m.id||related.includes(item.id))
   const tasks=[...added,...all],ids=new Set(tasks.map(t=>t.id))
-  const saved={...m,needsSpeech:false,analysisVersion:8,minutes:makeMinutes(m,report,[...added,...linked],related.length),related:[...new Set(related)],processed:true}
+  const saved={...m,needsSpeech:false,analysisVersion:9,minutes:makeMinutes(m,report,[...added,...linked],related.length),related:[...new Set(related)],processed:true}
   // No meeting keeps a link to a task that no longer exists.
   const meetings=[saved,...db.meetings.filter(x=>x.id!==m.id)].map(x=>x.related?.some(id=>!ids.has(id))?{...x,related:x.related.filter(id=>ids.has(id))}:x)
   const updated={...db,meetings,tasks}
@@ -296,7 +300,7 @@ async function drainQueue(){
         }
         const ai=local&&await enrichReport(m,report)
         if(meet(id)?.job!=='text')continue
-        const result=processMeeting({...m,relay:undefined,engine:pc?'Codex CLI':cloud?'Cloud AI':fallback?(ai?'Browser AI · Codex offline':'Rules · Codex offline'):ai?'Browser AI + rules':'Rules',job:'',error:cloudNote?(cloudNote+' Basic Rules notes saved · Retry to analyse with Cloud AI.').slice(0,160):report.partial?partialNote(report.partial):''},m.text,report)
+        const result=processMeeting({...m,relay:undefined,aiModel:cloud&&report.models?.length?report.models.map(modelName).join(' + '):undefined,engine:pc?'Codex CLI':cloud?'Cloud AI':fallback?(ai?'Browser AI · Codex offline':'Rules · Codex offline'):ai?'Browser AI + rules':'Rules',job:'',error:cloudNote?(cloudNote+' Basic Rules notes saved · Retry to analyse with Cloud AI.').slice(0,160):report.partial?partialNote(report.partial):''},m.text,report)
         notify((fallback?(cloud?'Codex offline · Cloud AI notes · ':'Codex offline · Browser notes · '):cloudNote?'Cloud AI unavailable · Rules notes · ':report.partial?'Partly analysed · ':'Notes saved · ')+result.added.length+' new tasks')
       }catch(e){
         if(meet(id)){

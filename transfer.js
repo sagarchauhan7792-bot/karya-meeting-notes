@@ -8,7 +8,7 @@ function cleanRecord(group, item) {
   // The one settings record: the team roster, synced last-writer-wins (see sync.js).
   if (group === 'settings') return item.id === 'roster' && typeof item.teamList === 'string' && item.teamList.length <= ROSTER_LIMIT && (item.updated === undefined || Number.isSafeInteger(item.updated) && item.updated >= 0) ? {id:'roster', teamList:item.teamList, updated:item.updated || 0} : null
   const x = {...item}, isDay = d => typeof d === 'string' && /^\d{4}-\d\d-\d\d$/.test(d)
-  for (const k of ['title','text','owner','project','quote','notes','minutes','engine','error']) if (x[k] != null && typeof x[k] !== 'string') x[k] = String(x[k])
+  for (const k of ['title','text','owner','project','quote','notes','minutes','engine','aiModel','error']) if (x[k] != null && typeof x[k] !== 'string') x[k] = String(x[k])
   for (const k of ['date','finished']) if (x[k] !== undefined && x[k] !== '' && !isDay(x[k])) x[k] = ''
   if (x.source != null && typeof x.source !== 'string') delete x.source
   if (x.history !== undefined) x.history = Array.isArray(x.history) ? x.history.filter(s => typeof s === 'string') : []

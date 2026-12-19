@@ -154,6 +154,14 @@ async function pcReport(m){
 // so GitHub Pages, the local preview and the Sites deployment never call it. Default engine there unless switched off.
 function cloudAI(){return !demo&&storage.cloudAI!=='off'&&!!document.querySelector('meta[name="karya-ai"]')}
 const cloudReasons={limit:'Cloud AI is busy or rate-limited. Retry in a few minutes.',key:'Cloud AI key is invalid or expired. Update NVIDIA_API_KEY.',ai_unavailable:'Cloud AI is not configured on this server.',format:'Cloud AI returned unreadable output.',model:'Cloud AI model error.',too_long:'Over 120,000 characters. Split the transcript.'}
+// Friendly model names for "Task detection · Cloud AI · …" (ids come from the worker's report.models).
+const MODEL_NAMES={'qwen/qwen4-35b-a3b':'Qwen 4','nvidia/nemotron-3-ultra-550b-a55b':'Nemotron 3 Ultra','minimaxai/minimax-m3.1-flash':'MiniMax M3.1 Flash','moonshotai/kimi-k3.1-pro':'Kimi K3.1 Pro'}
+const modelName=id=>MODEL_NAMES[id]||String(id).split('/').pop()
+// Rich notes from Cloud AI: an overview, notes by topic, takeaways and suggestions (ideas nobody committed to; never tasks).
+function cloudNotes(data,strings){
+ const topics=(Array.isArray(data?.topics)?data.topics:[]).map(t=>({heading:typeof t?.heading==='string'?t.heading.trim().slice(0,80):'',points:strings(t?.points).slice(0,10)})).filter(t=>t.heading&&t.points.length).slice(0,16)
+ return {overview:typeof data?.overview==='string'?data.overview.trim().slice(0,1200):'',topics,takeaways:strings(data?.takeaways).slice(0,20),suggestions:strings(data?.suggestions).slice(0,12),kind:typeof data?.kind==='string'?data.kind.slice(0,30):'',models:strings(data?.models).slice(0,4)}
+}
 async function cloudReport(m){
  const context=meetingContext(m)
  let r
@@ -171,7 +179,7 @@ async function cloudReport(m){
  const partial=Number.isSafeInteger(data.partial)&&data.partial>0?data.partial:0
  // Like Codex: tasks that all fail the source check are an error, never an empty report that would wipe the meeting's tasks. Replace only with real tasks.
  if(data.tasks.length&&!tasks.length)throw Error('Cloud AI tasks did not match the transcript. Review the source.')
- return {tasks,notes:strings(data.summary),decisions:strings(data.decisions),questions:strings(data.questions),blockers:strings(data.blockers),cloud:true,partial,replace:tasks.length>0&&!partial}
+ return {tasks,notes:strings(data.summary),...cloudNotes(data,strings),decisions:strings(data.decisions),questions:strings(data.questions),blockers:strings(data.blockers),cloud:true,partial,replace:tasks.length>0&&!partial}
 }
 function toggleCloudAI(){
  if(demo)return
