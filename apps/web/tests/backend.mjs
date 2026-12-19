@@ -485,6 +485,37 @@ test('static assets: AI flag only with an NVIDIA key, public manifest/icons, sw.
  assert.equal(sw.status,200);assert.equal(sw.headers.get('cache-control'),'no-cache');assert.match(sw.headers.get('content-type'),/text\/javascript/)
  delete globalThis.files
 })
+test('sliding login: a used session is extended to a full year (at most daily), so a signed-in device is never asked again',async t=>{
+ const start=Date.parse('2026-12-19T00:00:00Z')
+ t.mock.timers.enable({apis:['Date'],now:start})
+ globalThis.files={'/index.html':'<!doctype html><title>K</title>','/app.js':'x'}
+ t.after(()=>{delete globalThis.files})
+ const locked={KARYA_PASSWORD:'pw',KARYA_SESSION_SECRET:'s'}
+ const req=(path,cookie,extra={})=>worker.fetch(new Request(origin+path,{...extra,headers:{...(cookie?{cookie}:{}),...extra.headers}}),locked,{})
+ const login=await req('/login','',{method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded'},body:'password=pw'})
+ const first=login.headers.get('set-cookie').split(';')[0],exp=c=>Number(c.split('=')[1].split('.')[0])
+ // Same day: no new cookie.
+ t.mock.timers.setTime(start+3600e3)
+ assert.equal((await req('/app.js',first)).headers.get('set-cookie'),null)
+ // Used 300 days later (65 left): extended to a full year from now, on pages and API calls alike.
+ t.mock.timers.setTime(start+300*86400e3)
+ const page=await req('/',first)
+ assert.equal(page.status,200)
+ const renewed=page.headers.get('set-cookie')
+ assert.match(renewed,/Max-Age=31536000; Path=\/; HttpOnly; Secure; SameSite=Lax/)
+ const next=renewed.split(';')[0]
+ assert.equal(exp(next),Math.floor((start+300*86400e3)/1000)+31536000)
+ assert(await req('/api/analyze',first,{method:'POST'}).then(r=>r.headers.get('set-cookie')),'API calls renew too')
+ // The renewed cookie keeps working after the first one would have expired.
+ t.mock.timers.setTime(start+400*86400e3)
+ assert.equal((await req('/',first)).status,303,'old cookie expired')
+ assert.equal((await req('/',next)).status,200)
+ // No renewal for a missing, forged or signed-out session, or with the wrong password.
+ for(const c of ['','karya='+(exp(next)+5)+'.'+next.split('.')[1]])assert.equal((await req('/',c)).headers.get('set-cookie'),null)
+ const out=await req('/logout',next,{headers:{'sec-fetch-site':'same-origin'}})
+ assert.match(out.headers.get('set-cookie'),/^karya=; Max-Age=0/)
+ assert.equal((await worker.fetch(new Request(origin+'/',{headers:{cookie:next}}),{...locked,KARYA_PASSWORD:'new'},{})).headers.get('set-cookie'),null)
+})
 test('share target POST that bypasses the service worker is not stored and lands on the app with a message',async()=>{
  const form=new FormData();form.append('audio',new File(['voice'],'PTT-20261218-WA0003.opus',{type:'audio/ogg'}))
  for(const config of [pw,env]){

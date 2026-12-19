@@ -6,7 +6,7 @@ Runs the web app, sync API and ElevenLabs forwarding on the Cloudflare free plan
 | --- | --- | --- |
 | Web app + API | Cloudflare Workers | 100,000 requests/day, 100 MB uploads |
 | Synced meetings and tasks | D1 (`DB`, database `karya-db`) | 5 GB, 100,000 writes/day; 6 MB workspace |
-| Login | Password + signed `HttpOnly` cookie (365 days), 10 attempts/min per IP (`LOGIN_LIMIT`) | — |
+| Login | Password once per device + signed `HttpOnly` cookie, renewed to 365 days on use (sliding), 10 attempts/min per IP (`LOGIN_LIMIT`) | — |
 | Speech | ElevenLabs (your plan's credits) | — |
 | Phone reminders | Web Push + cron trigger (`*/15 * * * *`) | 5 cron triggers per account |
 | Meeting analysis | NVIDIA hosted models (`NVIDIA_API_KEY` secret, build.nvidia.com) | NVIDIA free API rate limits |
@@ -71,7 +71,7 @@ Storage priority: `BUCKET` (Sites R2) → `DB` (D1) → `KARYA_KV` alone (legacy
 
 ## Security notes
 
-- When `KARYA_PASSWORD` is set, every page and API needs the session cookie (valid 365 days per device), and the Sites `oai-authenticated-user-id` header is ignored, so it cannot be spoofed. Only `manifest.webmanifest` and `icon*.svg|png` are served without login, because browsers may fetch them without cookies. The service worker and app shell stay behind login.
+- When `KARYA_PASSWORD` is set, every page and API needs the session cookie (365 days, renewed to a full year at most once a day whenever the device uses Karya, so a device in use is never asked again; changing `KARYA_PASSWORD` or signing out ends it), and the Sites `oai-authenticated-user-id` header is ignored, so it cannot be spoofed. Only `manifest.webmanifest` and `icon*.svg|png` are served without login, because browsers may fetch them without cookies. The service worker and app shell stay behind login.
 - Cloud AI sends meeting text (and, if Meeting context is on, up to five related earlier notes) to NVIDIA's hosted API with your key. Turn it off per browser if a meeting must stay on the device.
 - Fail closed: if `KARYA_PASSWORD` is missing while `DB` or `KARYA_KV` is bound or `NVIDIA_API_KEY` is set (a Cloudflare deployment, not Sites), every request returns 503 `Server not configured` instead of trusting the Sites identity header. Set the secrets before deploying.
 - Wrong passwords are delayed by 1.5 s, and `POST /login` is limited to 10 attempts per minute per IP (`[[ratelimits]] LOGIN_LIMIT`, keyed by `cf-connecting-ip`; 429 when exceeded). Use a long password. For email-based login, put Cloudflare Access (Zero Trust, free for up to 50 users) in front of the worker.

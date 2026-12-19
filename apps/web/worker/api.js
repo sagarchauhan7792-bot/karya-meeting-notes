@@ -33,13 +33,26 @@ async function same(a,b){
 }
 // Bound to the current password: changing KARYA_PASSWORD signs every device out.
 const sign=async(env,exp)=>hmac(env.KARYA_SESSION_SECRET,'owner.'+exp+'.'+b64u(await crypto.subtle.digest('SHA-256',enc8.encode(env.KARYA_PASSWORD))))
-async function sessionUser(request,env){
+// Expiry (unix seconds) of a valid session cookie, else 0.
+async function sessionExp(request,env){
   const raw=(request.headers.get('cookie')||'').split(/;\s*/).find(c=>c.startsWith('karya='))?.slice(6)
   const [exp,sig]=String(raw||'').split('.')
-  if(!/^\d{10}$/.test(exp||'')||Number(exp)*1000<Date.now()||!sig)return null
-  return await same(sig,await sign(env,exp))?'owner':null
+  if(!/^\d{10}$/.test(exp||'')||Number(exp)*1000<Date.now()||!sig)return 0
+  return await same(sig,await sign(env,exp))?Number(exp):0
 }
-const loginPage=(error='',status=401)=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Karya · Sign in</title><body style="font:16px system-ui;max-width:360px;margin:12vh auto;padding:0 20px;color:#16302b"><h1 style="font-size:26px">Karya</h1><p>Sign in to your meetings and tasks.</p>'+(error?'<p style="color:#b42318">'+error+'</p>':'')+'<form method="post" action="/login"><input type="password" name="password" autocomplete="current-password" placeholder="Password" required autofocus style="width:100%;padding:12px;font:inherit;border:1px solid #b8c7c2;border-radius:10px;box-sizing:border-box"><button style="margin-top:12px;width:100%;padding:12px;font:inherit;border:0;border-radius:10px;background:#115548;color:#fff">Sign in</button></form></body></html>',{status:error?status:200,headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}})
+const sessionUser=async(request,env)=>await sessionExp(request,env)?'owner':null
+const sessionCookie=async env=>{const exp=String(Math.floor(Date.now()/1000)+SESSION);return 'karya='+exp+'.'+await sign(env,exp)+'; Max-Age='+SESSION+'; Path=/; HttpOnly; Secure; SameSite=Lax'}
+// Sliding login: every use of a valid session extends it to a full year again (at most once a day), so a device that
+// signed in once is never asked again. It ends only after a year unused, on sign-out, or when the password changes.
+async function renewSession(request,env,res){
+  if(!env.KARYA_PASSWORD||!env.KARYA_SESSION_SECRET||res.headers.has('set-cookie'))return res
+  const exp=await sessionExp(request,env)
+  if(!exp||exp-Date.now()/1000>SESSION-DAY)return res
+  const out=new Response(res.body,res)
+  out.headers.append('Set-Cookie',await sessionCookie(env))
+  return out
+}
+const loginPage=(error='',status=401)=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Karya · Sign in</title><body style="font:16px system-ui;max-width:360px;margin:12vh auto;padding:0 20px;color:#16302b"><h1 style="font-size:26px">Karya</h1><p>Sign in once on this device. Karya keeps you signed in while you use it.</p>'+(error?'<p style="color:#b42318">'+error+'</p>':'')+'<form method="post" action="/login"><input type="password" name="password" autocomplete="current-password" placeholder="Password" required autofocus style="width:100%;padding:12px;font:inherit;border:1px solid #b8c7c2;border-radius:10px;box-sizing:border-box"><button style="margin-top:12px;width:100%;padding:12px;font:inherit;border:0;border-radius:10px;background:#115548;color:#fff">Sign in</button></form></body></html>',{status:error?status:200,headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}})
 async function login(request,env,url){
   if(request.method==='GET')return loginPage()
   if(request.method!=='POST'||request.headers.get('origin')!==url.origin)return new Response('',{status:403})
@@ -48,9 +61,7 @@ async function login(request,env,url){
   const form=await request.formData().catch(()=>null)
   const ok=await same(String(form?.get('password')||''),env.KARYA_PASSWORD)
   if(!ok){await new Promise(r=>setTimeout(r,1500));return loginPage('Wrong password.')}
-  const exp=String(Math.floor(Date.now()/1000)+SESSION)
-  const cookie='karya='+exp+'.'+await sign(env,exp)+'; Max-Age='+SESSION+'; Path=/; HttpOnly; Secure; SameSite=Lax'
-  return new Response('',{status:303,headers:{Location:'/','Set-Cookie':cookie,'Cache-Control':'no-store'}})
+  return new Response('',{status:303,headers:{Location:'/','Set-Cookie':await sessionCookie(env),'Cache-Control':'no-store'}})
 }
 // Workspace store: the subset of the R2 bucket API used below (get → {etag,text,json}; put with onlyIf etagMatches / etagDoesNotMatch:'*').
 // Sites: env.BUCKET (R2). Cloudflare: env.DB (D1, atomic compare-and-set; migrations/0001_init.sql), copying a legacy KARYA_KV value on first use.
@@ -445,7 +456,9 @@ async function analyze(body,env){
 }
 export default {
   async scheduled(event,env,ctx){ctx.waitUntil(sendReminders(env,event.scheduledTime||Date.now()))},
-  async fetch(request,env,ctx){
+  async fetch(request,env,ctx){return renewSession(request,env,await serve(request,env,ctx))}
+}
+async function serve(request,env,ctx){
     const url=new URL(request.url)
     const path=url.pathname==='/'?'/index.html':url.pathname
     const locked=!!env.KARYA_PASSWORD
@@ -562,4 +575,3 @@ export default {
       return saved?json({version:saved.etag}):json({message:'Retrying concurrent changes.'},409)
     }catch(e){return e?.code==='too_large'?tooLarge():json({message:'Connection unavailable. Retry or use local import.'},503)}
   }
-}
