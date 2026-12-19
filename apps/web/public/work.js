@@ -34,11 +34,30 @@ function minuteSections(text){
   }
   return out
 }
+// Saved minutes as HTML: section headings and bullet lists (the Overview section reads as a paragraph).
+function minutesHtml(text){
+  const out=[];let list=false,label=''
+  const close=()=>{if(list)out.push('</ul>');list=false}
+  for(const line of String(text||'').split('\n')){
+    if(line.startsWith('• ')){
+      if(label==='Overview'){close();out.push('<p>'+esc(line.slice(2))+'</p>');continue}
+      if(!list)out.push('<ul class="notes">');list=true;out.push('<li>'+esc(line.slice(2))+'</li>')
+    }else if(line.trim()){
+      close();label=line.trim()
+      out.push(/^Meeting · /.test(label)?'<small>'+esc(label)+'</small>':'<h4>'+esc(label.replace(/^Notes · /,''))+'</h4>')
+    }
+  }
+  close()
+  return '<div class="minutes">'+out.join('')+'</div>'
+}
 function summaryText(m){
   const s=minuteSections(m.minutes),open=meetingTasks(m).filter(t=>t.status!=='Done'),done=meetingTasks(m).filter(t=>t.status==='Done')
   const out=['*'+m.title+'* · '+fmt(m.date)]
   const add=(label,items)=>{if(items?.length)out.push('','*'+label+'*',...items.map(x=>'• '+x))}
+  if(s.Overview?.[0])out.push('',s.Overview[0])
   add('Key points',s['Key points']?.slice(0,8))
+  add('Takeaways',s.Takeaways?.slice(0,10))
+  add('Ideas to consider',s['Ideas to consider'])
   add('Decisions',s.Decisions)
   if(open.length)out.push('','*Action items*',...open.map((t,i)=>(i+1)+'. '+t.title+' — '+(t.owner||'owner open')+(t.date?' · due '+fmt(t.date):'')))
   if(done.length)out.push('','Done: '+done.map(t=>t.title).join('; '))

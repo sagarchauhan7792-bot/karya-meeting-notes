@@ -190,7 +190,7 @@ test('Codex recipient is not the owner, steps are capped at six and trimmed, uno
 })
 // Cloud AI (Workers AI): only when the worker marks index.html, validated by accept.js, Rules fallback without paid speech.
 const cloudText=['Amit: Weekend pe match dekha? Kya game tha yaar.','Neha: Main kal draft bhej dungi.','Amit: Rohit ko invoice bhejna hai.','Amit: Who will approve the budget?'].join('\n')
-const cloudReply={summary:['Cricket chat before the meeting','Draft timeline'],decisions:['Ship on Friday'],questions:['Who approves the budget?'],blockers:['Waiting for client logo'],tasks:[
+const cloudReply={kind:'discussion',overview:'Amit and Neha plan the draft <b>after</b> cricket chat.',topics:[{heading:'Draft plan',points:['Neha sends the draft tomorrow.']},{heading:'',points:['dropped']}],takeaways:['Praise in public, correct in private.'],suggestions:['Read a chapter together next month.'],models:['qwen/qwen4-35b-a3b'],summary:['Cricket chat before the meeting','Draft timeline'],decisions:['Ship on Friday'],questions:['Who approves the budget?'],blockers:['Waiting for client logo'],tasks:[
  {title:'Send the draft',owner:'Neha',date:'2026-12-17',quote:'Neha: Main kal draft bhej dungi.',steps:['Finish edits','Email it']},
  {title:'Send the invoice',owner:'Rohit',date:'',quote:'Amit: Rohit ko invoice bhejna hai.',steps:[]},
  {title:'Book the venue',owner:'Sagar',date:'2026-12-18',quote:'Sagar will book the venue',steps:[]}]}
@@ -216,7 +216,18 @@ test('Cloud AI is the default on the cloud worker; result goes through accept.js
  assert.equal(draft.owner,'Neha');assert.equal(draft.date,'2026-12-17');assert.equal(draft.review,false)
  assert.deepEqual(draft.checks.map(c=>c.title),['Finish edits','Email it'])
  assert.equal(invoice.owner,'','recipient is not the owner');assert.equal(invoice.review,true)
- for(const s of ['Key points','Cricket chat before the meeting','Decisions','Ship on Friday','Action items','Send the draft · Neha · 2026-12-17','Waiting on','Open questions','Who approves the budget?'])assert(m.minutes.includes(s),s)
+ for(const s of ['Overview','• Amit and Neha plan the draft','Notes · Draft plan','• Neha sends the draft tomorrow.','Takeaways','• Praise in public, correct in private.','Ideas to consider','• Read a chapter together next month.','Key points','Cricket chat before the meeting','Decisions','Ship on Friday','Action items','Send the draft · Neha · 2026-12-17','Waiting on','Open questions','Who approves the budget?'])assert(m.minutes.includes(s),s)
+ assert(!m.minutes.includes('dropped'),'topic without a heading is dropped');assert.equal(m.aiModel,'Qwen 4')
+ assert(m.minutes.indexOf('Overview')<m.minutes.indexOf('Key points')&&m.minutes.indexOf('Takeaways')<m.minutes.indexOf('Action items'))
+ // Meeting details: the model is named and notes render as headings and lists (escaped).
+ w.meeting(m.id)
+ const html=w.document.body.innerHTML
+ assert.match(html,/Task detection · Cloud AI · Qwen 4/);assert.match(html,/<h4>Draft plan<\/h4><ul class="notes"><li>Neha sends the draft tomorrow\.<\/li><\/ul>/)
+ assert.match(html,/<h4>Overview<\/h4><p>Amit and Neha plan the draft &lt;b&gt;after&lt;\/b&gt; cricket chat\.<\/p>/)
+ // WhatsApp summary carries the overview, takeaways and ideas.
+ const wa=w.eval(`summaryText(meet('${m.id}'))`)
+ assert.match(wa,/\n\nAmit and Neha plan the draft <b>after<\/b> cricket chat\.\n/);assert.match(wa,/\*Takeaways\*\n• Praise in public/);assert.match(wa,/\*Ideas to consider\*\n• Read a chapter/)
+ w.closeModal?.()
  // Re-analysis (scan) uses Cloud AI again without duplicating tasks.
  w.scanPast();w.scanNow();await idle(w)
  assert.equal(w.calls.length,2);assert.equal(w.eval('db.tasks.length'),2)
