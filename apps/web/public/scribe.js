@@ -18,7 +18,7 @@ function speakerTranscript(response) {
   const labels = [...new Set(turns.map(t => t.speaker))]
   return turns.map(turn => {
     const time = [Math.floor(turn.start / 60), turn.start % 60].map(n => String(n).padStart(2,'0')).join(':')
-    const label = turn.speaker ? 'Speaker ' + (labels.indexOf(turn.speaker) + 1) + ': ' : ''
+    const label = turn.speaker ? 'Person ' + (labels.indexOf(turn.speaker) + 1) + ': ' : ''
     return '[' + time + '] ' + label + turn.text.trim()
   }).join('\n') || (response.text || '').trim()
 }
